@@ -15,7 +15,7 @@ import { useMockStore } from "@/lib/mock-store";
 import { inviteUserToChannel } from "@/lib/irc-actions";
 import { invoke } from "@tauri-apps/api/core";
 import { useNavigate } from "react-router-dom";
-import { MessageSquare, ShieldOff, Mic, MicOff, UserPlus, Hash, Clock, UserCheck, Info } from "lucide-react";
+import { MessageSquare, ShieldOff, Mic, MicOff, UserPlus, Hash, Clock, UserCheck, Info, EyeOff } from "lucide-react";
 import { useModal } from "@/hooks/use-modal-store";
 import { ChessQueen } from "@/components/user-role-icon";
 
@@ -41,8 +41,19 @@ export const UserContextMenu = React.forwardRef<
   const selfAwayMap = useMockStore((state) => state.selfAway);
   const awayUsersMap = useMockStore((state) => state.awayUsers);
 
+  const ignoredUsers = useMockStore((state) => state.ignoredUsers);
+  const setIgnoredUsers = useMockStore((state) => state.setIgnoredUsers);
+
   const activeServer = server || servers[0];
   const nickname = member.profile.name;
+  // Toggles the plain nick mask only; broader masks are edited in settings or with /unignore.
+  const isNickIgnored = ignoredUsers.some((m) => m.toLowerCase() === nickname.toLowerCase());
+  const toggleIgnore = () =>
+    setIgnoredUsers(
+      isNickIgnored
+        ? ignoredUsers.filter((m) => m.toLowerCase() !== nickname.toLowerCase())
+        : [...ignoredUsers, nickname]
+    );
 
   const ourNick = activeServer?.nicknames?.[0] || currentProfile.name;
   const ourUserModes = channel
@@ -231,6 +242,11 @@ export const UserContextMenu = React.forwardRef<
             <ContextMenuItem onClick={onWhois} className="gap-x-2">
               <Info className="w-4 h-4 text-zinc-500" />
               <span>{t("ctx.whois")}</span>
+            </ContextMenuItem>
+
+            <ContextMenuItem onClick={toggleIgnore} className="gap-x-2">
+              <EyeOff className="w-4 h-4 text-zinc-500" />
+              <span>{t(isNickIgnored ? "ctx.unignore" : "ctx.ignore")}</span>
             </ContextMenuItem>
 
             <ContextMenuSub>

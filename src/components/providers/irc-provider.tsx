@@ -4,6 +4,7 @@ import { useNavigate } from "react-router-dom";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { useMockStore, getServerSelfMember, getServerActiveNick, isSystemMessage, buildConnectParams, createSystemMember } from "@/lib/mock-store";
+import { isIgnored } from "@/lib/ignore";
 import { useModalStore } from "@/hooks/use-modal-store";
 import { useDraftStore } from "@/hooks/use-draft-store";
 import { stripCompatReply, useReplyStore } from "@/hooks/use-reply-store";
@@ -392,7 +393,7 @@ export const IrcProvider = ({ children }: { children: React.ReactNode }) => {
     });
   }, []);
 
-  // The backend drops messages from ignored users, so it needs the list at start and on every change.
+  // The backend drops notices, CTCP and typing from ignored users, so it needs the list at start and on every change.
   useEffect(() => {
     const sync = (masks: string[]) =>
       invoke("set_ignore_list", { patterns: masks }).catch((e) =>
@@ -578,6 +579,12 @@ export const IrcProvider = ({ children }: { children: React.ReactNode }) => {
 
     const isChannelMsg = channel.startsWith("#") || channel.startsWith("&");
     const msgTimestamp = payload.timestamp;
+    // Ignored users' messages are kept (hidden in the chat) but must not draw attention.
+    const ignored = isIgnored(
+      useMockStore.getState().ignoredUsers ?? [],
+      sender,
+      targetServer.members.find((m) => m.profile.name.toLowerCase() === sender.toLowerCase())?.profile.host
+    );
     const isDummySender = sender === "***" || !sender || !sender.trim();
     const effectiveIsSystem = isSystemMessage(sender, content, isSystem || isDummySender);
     if (!effectiveIsSystem) useTypingStore.getState().set(typingChatKey(serverId, isChannelMsg ? channel : sender), sender, false);
@@ -713,10 +720,12 @@ export const IrcProvider = ({ children }: { children: React.ReactNode }) => {
           replyToMsgid,
           replyTo ? { nick: replyTo.nick, preview: replyTo.preview } : undefined
         );
-        store.openConversation(targetServer.id, otherMember.id);
-        store.addToHistoricalConversations(targetServer.id, otherMember.id);
+        if (isSelf || !ignored) {
+          store.openConversation(targetServer.id, otherMember.id);
+          store.addToHistoricalConversations(targetServer.id, otherMember.id);
+        }
 
-        if (!isSelf) {
+        if (!isSelf && !ignored) {
           const activeKey = store.activeChatKey;
           const isCurrentChat = activeKey === `conversation:${conversationId}`;
           let isWindowFocused = typeof document !== "undefined" && document.hasFocus();
@@ -869,7 +878,7 @@ export const IrcProvider = ({ children }: { children: React.ReactNode }) => {
           m.profile?.name?.toLowerCase() === sender.toLowerCase()
       );
 
-    if (!isSystem && sender !== "System" && !isSelf) {
+    if (!isSystem && sender !== "System" && !isSelf && !ignored) {
       noteSpeaker(targetServer.id, sender);
       const activeKey = store.activeChatKey;
       const isCurrentChat = targetChannel && activeKey === `channel:${targetChannel.id}`;

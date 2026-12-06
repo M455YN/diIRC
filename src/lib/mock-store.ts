@@ -518,7 +518,7 @@ interface MockState {
   setJumbojiSize: (size: number) => void;
   defaultReplyMode: ReplyMode;
   setDefaultReplyMode: (mode: ReplyMode) => void;
-  /** Ignore masks (`nick`, `nick!user@host`, `user@host`, `*` and `?` wildcards); the backend drops their messages. */
+  /** Ignore masks (`nick`, `nick!user@host`, `user@host`, `*` and `?` wildcards); their messages are hidden behind "show anyway". */
   ignoredUsers: string[];
   setIgnoredUsers: (masks: string[]) => void;
   /** Master switch of the experimental features (Luna-to-Luna avatars); off by default. */

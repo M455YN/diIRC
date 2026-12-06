@@ -196,7 +196,7 @@
       "quitMessage": "Quit message (when you disconnect)",
       "awayReason": "Default away reason (/away without text)",
       "ignoreList": "Ignored users",
-      "ignoreListDesc": "One per line. Messages from these users are dropped before they are shown, logged or counted as unread. Use a nick, nick!user@host, user@host or @host; * and ? work as wildcards. Also: /ignore <mask> and /unignore <mask>.",
+      "ignoreListDesc": "One per line. Messages from these users are hidden (you can show each one) and do not notify or count as unread; their notices and CTCP are dropped. Use a nick, nick!user@host, user@host or @host; * and ? work as wildcards. Also: /ignore <mask> and /unignore <mask>.",
       "ignoreListPlaceholder": "spammer\n*!*@bad.example.net",
       "warnExternalLinks": "Ask before opening links",
       "warnExternalLinksDesc": "Shows the address and lets you copy it or cancel before a link from the chat opens. You can trust a site there to skip the question for it.",
@@ -537,6 +537,8 @@
       "delete": "Delete",
       "answer": "Answer",
       "forward": "Forward to channel",
+      "ignoredMessage": "Message from ignored user {{nick}}",
+      "showAnyway": "Show anyway",
       "copyText": "Copy text",
       "incompleteCode": "Incomplete code block: transmission was interrupted or dropped by IRC server",
       "deleteConfirm": "Delete this message for everyone? This cannot be undone.",
@@ -848,7 +850,9 @@
     "giveOp": "Give operator (+o)",
     "removeVoice": "Remove voice (-v)",
     "giveVoice": "Give voice (+v)",
-    "whois": "Info (WHOIS)"
+    "whois": "Info (WHOIS)",
+    "ignore": "Add to ignored",
+    "unignore": "Remove from ignored"
   },
   "luna": {
     "title": "Luna features",

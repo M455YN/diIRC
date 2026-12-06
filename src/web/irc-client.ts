@@ -1,6 +1,7 @@
 // Browser IRC client: replaces the Rust backend (src-tauri/src/lib.rs) over WebSocket.
 // Covers the core of what the frontend consumes; message edit/redact and the raw log are not implemented.
 import { emit } from "./bus";
+import { isIgnored } from "../lib/ignore";
 import { formatLine, parseLine, type IrcLine } from "./irc-line";
 import { appendLog, localTimestamp } from "./log-db";
 
@@ -54,7 +55,7 @@ const WANT = [
   "znc.in/self-message",
 ];
 const conns = new Map<string, Conn>();
-let ignoreMasks: RegExp[] = [];
+let ignoreMasks: string[] = [];
 let quitMessage = "";
 
 const isChan = (t: string) => /^[#&]/.test(t);
@@ -78,10 +79,7 @@ export function setLunaHandshake(enabled: boolean) {
 }
 
 export function setIgnoreList(patterns: string[]) {
-  ignoreMasks = patterns.map((m) => {
-    const full = m.includes("!") || m.includes("@") ? m : `${m}!*@*`;
-    return new RegExp("^" + full.replace(/[.+^${}()|[\]\\]/g, "\\$&").replace(/\*/g, ".*").replace(/\?/g, ".") + "$", "i");
-  });
+  ignoreMasks = patterns;
 }
 export const setQuitMessage = (m: string) => {
   quitMessage = m;
@@ -378,7 +376,9 @@ async function message(c: Conn, l: IrcLine, time?: string) {
   const notice = l.cmd === "NOTICE";
   const sender = l.nick || l.prefix;
   const self = lc(sender) === lc(c.nick);
-  if (!self && l.user && ignoreMasks.some((r) => r.test(`${l.nick}!${l.user}@${l.host}`))) return;
+  // Chat messages go on (the UI hides them); notices and CTCP from ignored users are dropped.
+  const hideable = !notice && (!raw.startsWith("\x01") || raw.startsWith("\x01ACTION "));
+  if (!self && l.user && !hideable && isIgnored(ignoreMasks, l.nick, `${l.user}@${l.host}`)) return;
   if (l.host) emit("irc_user_host_event", { server_id: c.id, nick: l.nick, host: l.user ? `${l.user}@${l.host}` : l.host, realname: null });
   if (!notice && raw === ctcp("VERSION")) return !lunaHandshake ? undefined : send(c, "NOTICE", [l.nick, ctcp("VERSION Luna IRC (web)")]);
 

@@ -196,7 +196,7 @@
       "quitMessage": "Wiadomość wyjścia (przy rozłączeniu)",
       "awayReason": "Domyślny powód away (/away bez tekstu)",
       "ignoreList": "Ignorowani użytkownicy",
-      "ignoreListDesc": "Po jednym w linii. Wiadomości tych użytkowników są odrzucane, zanim zostaną pokazane, zapisane w logu lub policzone jako nieprzeczytane. Wpisz nick, nick!user@host, user@host albo @host; * i ? działają jak wieloznaczniki. Działają też komendy /ignore <maska> i /unignore <maska>.",
+      "ignoreListDesc": "Po jednym w linii. Wiadomości tych użytkowników są ukryte (każdą można pokazać), nie powiadamiają i nie liczą się jako nieprzeczytane; ich notice i CTCP są odrzucane. Wpisz nick, nick!user@host, user@host albo @host; * i ? działają jak wieloznaczniki. Działają też komendy /ignore <maska> i /unignore <maska>.",
       "ignoreListPlaceholder": "spamer\n*!*@zly.example.net",
       "warnExternalLinks": "Pytaj przed otwarciem linków",
       "warnExternalLinksDesc": "Pokazuje adres i pozwala go skopiować albo anulować, zanim otworzy się link z czatu. Możesz tam zaufać stronie, żeby nie pytać o nią ponownie.",
@@ -537,6 +537,8 @@
       "delete": "Usuń",
       "answer": "Odpowiedz",
       "forward": "Przekaż na kanał",
+      "ignoredMessage": "Wiadomość od ignorowanego użytkownika {{nick}}",
+      "showAnyway": "Pokaż mimo to",
       "copyText": "Kopiuj tekst",
       "incompleteCode": "Niepełny blok kodu: transmisja została przerwana lub porzucona przez serwer IRC",
       "deleteConfirm": "Usunąć tę wiadomość dla wszystkich? Tej operacji nie można cofnąć.",
@@ -848,7 +850,9 @@
     "giveOp": "Nadaj operatora (+o)",
     "removeVoice": "Odbierz voice (-v)",
     "giveVoice": "Nadaj voice (+v)",
-    "whois": "Informacje (WHOIS)"
+    "whois": "Informacje (WHOIS)",
+    "ignore": "Dodaj do ignorowanych",
+    "unignore": "Usuń z ignorowanych"
   },
   "luna": {
     "title": "Funkcje Luna",

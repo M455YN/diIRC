@@ -1010,7 +1010,7 @@ async fn set_quit_message(state: State<'_, IrcState>, message: String) -> Result
     Ok(())
 }
 
-/// Replaces the list of ignored users; their messages are dropped before they are logged or shown.
+/// Replaces the list of ignored users; their notices, CTCP and typing are dropped (chat messages are hidden by the frontend).
 #[tauri::command]
 async fn set_ignore_list(state: State<'_, IrcState>, patterns: Vec<String>) -> Result<(), String> {
     *state.ignore_list.lock().await = patterns
@@ -2515,7 +2515,10 @@ async fn connect_irc(
                                             .await
                                             .iter()
                                             .any(|mask| ignore_matches(mask, nick, user, host));
-                                        if ignored {
+                                        // Chat messages go on: the frontend hides them behind "show anyway".
+                                        let hideable = matches!(message.command, Command::PRIVMSG(..))
+                                            && (!raw_content.starts_with('\u{1}') || raw_content.starts_with("\u{1}ACTION "));
+                                        if ignored && !hideable {
                                             continue;
                                         }
                                     }

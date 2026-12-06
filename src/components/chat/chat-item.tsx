@@ -38,6 +38,7 @@ import { extractUrlsFromMarkdownText, stripTrailingPunct, hasMarkdownSyntax } fr
 import { isBrokenHeader, stripSteganography } from "@/lib/markdown/multiline-steganography";
 import { checkIsMention } from "@/lib/notification-service";
 import { getOnlyEmojiCount, getEmojiSizeProps } from "@/lib/emoji-utils";
+import { isIgnored } from "@/lib/ignore";
 
 interface ChatItemProps {
   id: string;
@@ -78,7 +79,7 @@ const ChatItemInner = ({
   currentMember,
   channelId,
   conversationId,
-  compact = false,
+  compact: grouped = false,
   isSystem = false,
   ircMsgid,
   edited = false,
@@ -231,6 +232,12 @@ const ChatItemInner = ({
     if (isSystem || deleted || isSelf || !content) return false;
     return checkIsMention(content, enableHighlights ? [...myNicks, ...highlightWords] : myNicks);
   }, [content, isSystem, deleted, isSelf, myNicks, highlightWords, enableHighlights]);
+
+  const ignoredUsers = useMockStore((state) => state.ignoredUsers);
+  // shortcut: resets when the row is virtualized away; keep revealed ids in a store if that annoys.
+  const [revealed, setRevealed] = useState(false);
+  // A revealed message needs its own header, or it reads as part of whatever is above it.
+  const compact = grouped && !revealed;
 
   const messageCaps = useMessageCaps(activeServer?.id);
   const canEdit = isSelf && !deleted && !isSystem && !!ircMsgid && messageCaps.edit && !fileUrl;
@@ -447,6 +454,17 @@ const ChatItemInner = ({
     if (extractedUrls.length > 0) {
       extractedUrls = Array.from(new Set(extractedUrls.map((u: string) => stripTrailingPunct(u))));
     }
+  }
+
+  if (!revealed && !isSelf && !isSystem && isIgnored(ignoredUsers ?? [], member.profile.name, knownMember.profile.host)) {
+    return (
+      <div className="flex items-center gap-x-2 px-4 py-1 w-full text-xs italic text-zinc-500 dark:text-zinc-400">
+        <span className="truncate">{t("chat.item.ignoredMessage", { nick: displayName })}</span>
+        <button type="button" onClick={() => setRevealed(true)} className="shrink-0 not-italic font-semibold text-indigo-500 hover:underline">
+          {t("chat.item.showAnyway")}
+        </button>
+      </div>
+    );
   }
 
   if (isSystem) {
