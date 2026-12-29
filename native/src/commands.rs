@@ -114,6 +114,16 @@ pub fn run(input: &str, commands: &[Custom]) -> Option<Vec<Action>> {
     Some(command.actions(args.unwrap_or_default()))
 }
 
+/// Commands with a meaning of their own that need no hint. Extensions must not take them.
+const OTHERS: [&str; 24] = [
+    "msg", "motd", "quit", "part", "nick", "topic", "kick", "ban", "who", "whois", "whowas", "names", "notice", "privmsg", "oper", "pass", "user", "cap",
+    "authenticate", "ns", "nickserv", "cs", "chanserv", "identify",
+];
+
+pub fn is_taken(name: &str) -> bool {
+    OTHERS.contains(&name) || OWN.iter().any(|(own, ..)| *own == name)
+}
+
 /// Commands of Luna itself, offered after those of the server.
 const OWN: [(&str, &str, &str); 14] = [
     ("me", "Sends an action message: /me [text]", "Wysyła wiadomość w formie akcji: /me [tekst]"),
@@ -168,7 +178,7 @@ pub fn channel_command(command: &str, rest: &str, channel: &str) -> Option<Vec<S
 }
 
 /// What can be completed: the new input and what it does.
-pub fn hints(input: &str, commands: &[Custom]) -> Vec<(String, String)> {
+pub fn hints<'a>(input: &str, commands: &[Custom], more: impl Iterator<Item = (&'a str, &'a str)>) -> Vec<(String, String)> {
     let Some((name, args)) = split(input) else { return Vec::new() };
     let mut hints = Vec::new();
     for command in commands {
@@ -183,6 +193,8 @@ pub fn hints(input: &str, commands: &[Custom]) -> Vec<(String, String)> {
             hints.push((format!("/{trigger} "), command.about("")));
         }
     }
+    let more = more.filter(|(other, _)| args.is_none() && other.contains(&name) && !commands.iter().any(|custom| custom.trigger.eq_ignore_ascii_case(other)));
+    hints.extend(more.map(|(name, about)| (format!("/{name} "), about.to_string())));
     // The name can be complete already, but then it still tells what comes next.
     let mut own: Vec<_> = OWN.iter().filter(|(own, ..)| args.is_none() && own.contains(&name) && !commands.iter().any(|custom| custom.trigger.eq_ignore_ascii_case(own))).collect();
     own.sort_by_key(|(own, ..)| !own.starts_with(&name));
@@ -283,17 +295,17 @@ mod tests {
         let mut play = message("play", "!play $1");
         play.suggestions = "rock, jazz,, ".into();
         let commands = [play, message("display", "x")];
-        let inserted = |input| hints(input, &commands).into_iter().map(|(insert, _)| insert).collect::<Vec<_>>();
+        let inserted = |input| hints(input, &commands, std::iter::empty()).into_iter().map(|(insert, _)| insert).collect::<Vec<_>>();
         assert_eq!(inserted("/pl"), ["/play ", "/display "]);
         assert_eq!(inserted("/PLAY"), ["/play rock", "/play jazz", "/display "]);
         assert_eq!(inserted("/play ro"), ["/play rock"]);
         assert!(inserted("/play rock").is_empty() && inserted("/join #a").is_empty() && inserted("play").is_empty());
-        assert!(hints("/play ro", &commands)[0].1.ends_with(": !play rock"));
+        assert!(hints("/play ro", &commands, std::iter::empty())[0].1.ends_with(": !play rock"));
     }
 
     #[test]
     fn own_commands_come_after_those_of_the_server_and_know_the_channel() {
-        let names = |input| hints(input, &[message("Op", "x")]).into_iter().map(|(insert, _)| insert).collect::<Vec<_>>();
+        let names = |input| hints(input, &[message("Op", "x")], [("paste", "p")].into_iter()).into_iter().map(|(insert, _)| insert).collect::<Vec<_>>();
         assert_eq!(names("/op"), ["/op ", "/deop "], "the own /op is replaced");
         assert_eq!(names("/voi"), ["/voice ", "/devoice "]);
         assert!(names("/voice al").is_empty());

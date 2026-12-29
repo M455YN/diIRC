@@ -70,7 +70,7 @@ impl App {
             .style(|_| container::background(colors().card).border(border::rounded(4).width(1).color(colors().line)));
 
         let mut content = column![].spacing(8);
-        content = content.extend(suggestions(composer).or_else(|| self.client.command_hints.then(|| command_hints(&draft, session)).flatten()));
+        content = content.extend(suggestions(composer).or_else(|| self.client.command_hints.then(|| command_hints(&draft, session, self.extensions.commands())).flatten()));
         if self.client.markdown && self.client.draft_preview && !draft.starts_with('/') && is_formatted(&draft) {
             content = content.push(self.draft_preview(&draft));
         }
@@ -210,8 +210,8 @@ fn list<'a>(rows: impl IntoIterator<Item = Element<'a, Message>>) -> Element<'a,
 }
 
 /// The commands of the server that fit what is being typed.
-fn command_hints<'a>(draft: &str, session: &Session) -> Option<Element<'a, Message>> {
-    let hints = commands::hints(draft, &session.server.commands);
+fn command_hints<'a, 'b>(draft: &str, session: &Session, more: impl Iterator<Item = (&'b str, &'b str)>) -> Option<Element<'a, Message>> {
+    let hints = commands::hints(draft, &session.server.commands, more);
     let rows = hints.into_iter().map(|(hint, about)| {
         let about = container(text(about).size(12).color(colors().muted).wrapping(text::Wrapping::None)).width(Fill).clip(true);
         let content = row![text(hint.trim_end().to_string()).font(SEMIBOLD).color(colors().title), about].spacing(12).align_y(Center);

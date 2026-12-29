@@ -120,6 +120,7 @@ impl Export<'_> {
             "replyMode": server.replies.map_or("inherit", |mode| name(REPLIES, &mode)),
             "autoCollapseImages": name_or_default(FOLDS, server.fold_images),
             "customCommands": server.commands,
+            "avatarsEnabled": server.avatars,
             "notificationSettings": {
                 "sound": name_or_default(ON_OFF, rules.sound),
                 "popup": name_or_default(ON_OFF, rules.popup),
@@ -187,6 +188,9 @@ fn settings(client: &Client, rules: Rules, trusted: &BTreeSet<String>, passwords
         "autoCollapseImages": client.fold_images,
         "enableMotdMediaPreviews": client.motd_previews,
         "enableWebPagePreviews": client.pages,
+        "lunaHandshake": client.announce,
+        "experimentalAvatars": client.avatars,
+        "experimentalForward": client.forward,
         "uploadConfig": {
             "provider": name(HOSTS, &client.uploads.to),
             "litterboxTime": name(HOURS, &client.uploads.hours),
@@ -246,6 +250,9 @@ impl Import {
             ("autoCollapseImages", &mut client.fold_images),
             ("enableMotdMediaPreviews", &mut client.motd_previews),
             ("enableWebPagePreviews", &mut client.pages),
+            ("lunaHandshake", &mut client.announce),
+            ("experimentalAvatars", &mut client.avatars),
+            ("experimentalForward", &mut client.forward),
         ];
         for (key, value) in bools {
             set(value, file[key].as_bool());
@@ -384,6 +391,7 @@ impl Import {
             replies: find(REPLIES, &file["replyMode"]),
             fold_images: find(FOLDS, &maps["serverMediaCollapsePolicies"][&id]).or(find(FOLDS, &file["autoCollapseImages"])),
             motd_seen: None,
+            avatars: file["avatarsEnabled"].as_bool().unwrap_or_default(),
             commands: if commands.is_array() { crate::commands::parse(&commands.to_string()).unwrap_or_default() } else { Vec::new() },
             host,
             id,

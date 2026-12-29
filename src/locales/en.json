@@ -567,6 +567,7 @@
       "title": "Bookmarks",
       "desc": "Messages you saved. Only you can see them.",
       "empty": "Click the bookmark icon on any message to save it here.",
+      "missing": "This message is not in the history.",
       "remove": "Remove bookmark"
     },
     "logo": {

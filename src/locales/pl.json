@@ -567,6 +567,7 @@
       "title": "Zakładki",
       "desc": "Zapisane wiadomości. Widzisz je tylko Ty.",
       "empty": "Kliknij ikonę zakładki przy dowolnej wiadomości, aby zapisać ją tutaj.",
+      "missing": "Tej wiadomości nie ma w historii.",
       "remove": "Usuń zakładkę"
     },
     "logo": {

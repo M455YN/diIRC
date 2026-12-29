@@ -5,6 +5,7 @@
 #![recursion_limit = "256"]
 
 mod alerts;
+mod bookmarks;
 mod chat_text;
 mod commands;
 mod composer;
@@ -12,16 +13,21 @@ mod connection;
 mod dates;
 mod emoji;
 mod events;
+mod extensions;
+mod features;
 mod form;
 mod history;
 mod ignore;
 mod link;
+mod luna;
 mod markdown;
 mod media;
 mod model;
 mod picture;
 mod popup;
+mod motion;
 mod repaint;
+mod reactions;
 mod reply;
 mod servers;
 mod settings;
@@ -35,12 +41,15 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
+use bookmarks::Bookmark;
 use alerts::{Alert, Alerts, Channels, Rules, Scope, Tone};
 use connection::{Event, Settings, Update};
 use commands::Action;
 use composer::{Compose, Composer};
+use extensions::Extensions;
 use form::{Draft, Edit, Form};
 use history::History;
+use luna::{Luna, Shared};
 use iced::keyboard::{self, key::Named, Key};
 use iced::widget::{operation, scrollable};
 use iced::{clipboard, window, Point, Rectangle, Size, Subscription, Task};
@@ -98,6 +107,16 @@ enum Person {
 enum Over {
     Person(Person),
     Card,
+}
+
+/// The menu of a message.
+#[derive(Clone, Copy)]
+struct MessageMenu {
+    number: i64,
+    /// Where it was opened. None until the pointer tells.
+    at: Option<Point>,
+    /// Whether there is more than the emoji to react with.
+    full: bool,
 }
 
 /// The menu of a person.
@@ -206,8 +225,19 @@ struct App {
     moves: u64,
     card: Option<Card>,
     person_menu: Option<Menu>,
+    message_menu: Option<MessageMenu>,
+    /// The newest first.
+    bookmarks: Vec<Bookmark>,
+    /// Whether the window with the bookmarks is open.
+    shows_bookmarks: bool,
     /// Whether the window with the answer to a WHOIS is open.
     whois: bool,
+    /// The open tab of the window with what only Lunas do.
+    features: Option<features::Tab>,
+    forward: Option<features::Forward>,
+    /// What Lunas said to each other, and their pictures.
+    shared: Shared,
+    extensions: Extensions,
     attempts: u32,
     error: Option<String>,
 }
@@ -235,6 +265,10 @@ struct Session {
     /// Attempts to reconnect since the last stable connection.
     failures: usize,
     connected_at: Option<Instant>,
+    luna: Luna,
+    /// The pictures of others by their lowercase nicks, and ours.
+    faces: HashMap<String, Picture>,
+    own_face: Option<Picture>,
 }
 
 /// A changed notification setting; None means as on the level above.
@@ -329,6 +363,8 @@ enum Message {
     Menu,
     Toggle(Panel),
     Fold(usize),
+    /// Asks for the people of the open channel again.
+    RefreshUsers,
     ShowOlder,
     /// Shows the message that the one with this number answers.
     ShowAnswered(i64),
@@ -342,6 +378,16 @@ enum Message {
     MenuAt(Point),
     MenuInvites,
     CloseMenu,
+    /// Opens the menu of the message with this number.
+    MessageMenu(i64),
+    /// Copies what is selected, or the whole message.
+    CopyMessage(i64),
+    /// Adds a bookmark for a message or removes it.
+    Bookmark(i64),
+    Bookmarks,
+    /// By their place in the list.
+    GoToBookmark(usize),
+    RemoveBookmark(usize),
     Act(String, Act),
     /// The server had enough time to answer.
     WhoisLate,
@@ -383,18 +429,23 @@ enum Message {
     Retry,
     Compose(Compose),
     Send,
+    Feature(features::Do),
+    Extension(extensions::Do),
 }
 
 impl App {
     fn new() -> (Self, Task<Message>) {
-        let app = Self::load(servers::data_root());
+        let mut app = Self::load(servers::data_root());
+        let extensions = app.extensions.start_all();
         let look = Task::perform(update::check(app.client.updates != Updates::Off), Message::Update);
-        (app, look)
+        (app, Task::batch([look, extensions]))
     }
 
     fn load(root: PathBuf) -> Self {
         let dir = root.join("luna-native");
         let (servers, error) = servers::load(&dir);
+        let (bookmarks, bookmarks_error) = bookmarks::load(&dir);
+        let error = error.or(bookmarks_error);
         let client = servers::load_client(&dir);
         let mut app = Self {
             // Where src-tauri keeps them: `logs` in the folder named after the app identifier.
@@ -433,7 +484,14 @@ impl App {
             moves: 0,
             card: None,
             person_menu: None,
+            message_menu: None,
+            bookmarks,
+            shows_bookmarks: false,
             whois: false,
+            features: None,
+            forward: None,
+            shared: Shared::load(&root.join("luna-native")),
+            extensions: Extensions::load(&root.join("luna-native")),
             attempts: 0,
             error,
         };
@@ -459,6 +517,7 @@ impl App {
         // Also counts down on the screen, so it runs every second, but only while a server waits.
         let waiting = self.sessions.iter().any(|session| session.retry.is_some() || session.model.buffers[&session.model.active].has_typing());
         let retry = waiting.then(|| iced::time::every(Duration::from_secs(1)).map(|_| Message::Retry));
+        let luna = self.luna_waits().then(|| iced::time::every(features::TICK).map(|_| Message::Feature(features::Do::Tick)));
         let events = iced::event::listen_with(|event, _, _| match event {
             iced::Event::Window(window::Event::Focused) => Some(Message::Focus(true)),
             iced::Event::Window(window::Event::Opened { size, .. } | window::Event::Resized(size)) => Some(Message::Width(size.width)),
@@ -469,7 +528,7 @@ impl App {
             // The message field handles Ctrl+C too, so handled events count as well.
             event => chat_text::is_copy(&event).then_some(Message::Copy),
         });
-        Subscription::batch(connections.chain(retry).chain([events]))
+        Subscription::batch(connections.chain(retry).chain(luna).chain([events]))
     }
 
     fn history(&self, server: &Server) -> History {
@@ -498,8 +557,12 @@ impl App {
             retry: None,
             failures: 0,
             connected_at: None,
+            luna: Luna::default(),
+            faces: HashMap::new(),
+            own_face: None,
         };
         session.refresh();
+        session.show_faces(&self.client, &self.shared);
         session.model.set_lists(self.client.marked_words(), &self.client.ignored);
         session
     }
@@ -585,6 +648,7 @@ impl App {
         session.retry = None;
         session.wanted = true;
         session.model.connecting();
+        session.luna.denied = false;
     }
 
     /// Asks a server about the people on its channels: their names and who is away.
@@ -684,6 +748,10 @@ impl App {
         }
     }
 
+    fn save_bookmarks(&mut self) {
+        self.error = bookmarks::save(&self.dir, &self.bookmarks).err().map(|error| format!("{}: {error}", t("Bookmarks not saved", "Nie zapisano zakładek")));
+    }
+
     fn save_servers(&mut self) {
         let servers: Vec<Server> = self.sessions.iter().map(|session| session.server.clone()).collect();
         self.error = servers::save(&self.dir, &servers).err().map(|error| format!("{}: {error}", t("Servers not saved", "Nie zapisano serwerów")));
@@ -701,6 +769,10 @@ impl App {
             || self.scope.is_some()
             || self.viewer.is_some()
             || self.whois
+            || self.shows_bookmarks
+            || self.features.is_some()
+            || self.forward.is_some()
+            || !self.extensions.dialogs.is_empty()
             || self.offer.is_some()
             || session.is_some_and(|session| session.motd_due)
     }
@@ -714,13 +786,14 @@ impl App {
     }
 
     fn handle(&mut self, message: Message) -> Task<Message> {
-        let automatic = matches!(message, Message::Connection(_) | Message::Retry | Message::Tab(_) | Message::Focus(_) | Message::Width(_) | Message::Preview(_) | Message::Previewed(..) | Message::Update(_) | Message::SystemColors(_) | Message::Edit(settings::Edit::Looked(_)) | Message::ForgetFound | Message::Over(..) | Message::Rested(_) | Message::ShowCard(_) | Message::MenuAt(_) | Message::MenuInvites | Message::WhoisLate | Message::Compose(Compose::Thumbnail(..) | Compose::Sent(..) | Compose::ForgetError));
+        let automatic = matches!(message, Message::Connection(_) | Message::Retry | Message::Tab(_) | Message::Focus(_) | Message::Width(_) | Message::Preview(_) | Message::Previewed(..) | Message::Update(_) | Message::SystemColors(_) | Message::Edit(settings::Edit::Looked(_)) | Message::ForgetFound | Message::Over(..) | Message::Rested(_) | Message::ShowCard(_) | Message::MenuAt(_) | Message::MenuInvites | Message::WhoisLate | Message::Feature(features::Do::Tick) | Message::Extension(extensions::Do::Event(_) | extensions::Do::Responded(..) | extensions::Do::Browsed(..)) | Message::Compose(Compose::Thumbnail(..) | Compose::Sent(..) | Compose::ForgetError));
         if !automatic {
             self.over = None;
             self.moves += 1;
             self.card = None;
             // Escape closes only the menu.
-            if self.person_menu.take().is_some() && matches!(message, Message::Cancel) {
+            let was_open = self.person_menu.take().is_some() | self.message_menu.take().is_some();
+            if was_open && matches!(message, Message::Cancel) {
                 return Task::none();
             }
         }
@@ -749,6 +822,7 @@ impl App {
             Message::ChooseCommands => return Task::perform(choose_file("JSON", &["json"]), |path| Message::Form(Edit::Commands(path))),
             Message::Save => return self.submit_form(),
             Message::Discard => self.form = None,
+            Message::Cancel if self.dismiss_extension() => {}
             Message::Cancel => {
                 if !self.is_covered() && self.composer.close() {
                     return Task::none();
@@ -764,7 +838,7 @@ impl App {
                     }
                     return Task::none();
                 }
-                let above_motd = self.removing || self.leaving.is_some() || self.settings.is_some() || self.prompt.is_some() || self.link.is_some() || self.scope.is_some() || self.viewer.is_some() || self.whois;
+                let above_motd = self.removing || self.leaving.is_some() || self.settings.is_some() || self.prompt.is_some() || self.link.is_some() || self.scope.is_some() || self.viewer.is_some() || self.whois || self.features.is_some() || self.forward.is_some() || self.shows_bookmarks;
                 if !above_motd && self.close_motd() {
                     return Task::none();
                 }
@@ -781,6 +855,9 @@ impl App {
                 self.scope = None;
                 self.viewer = None;
                 self.whois = false;
+                self.features = None;
+                self.forward = None;
+                self.shows_bookmarks = false;
                 self.offer = self.offer.take().filter(|offer| offer.installing);
             }
             Message::Remove => self.removing = !self.sessions.is_empty(),
@@ -799,6 +876,8 @@ impl App {
                 self.system_light = light;
                 self.use_client();
             }
+            Message::Feature(message) => return self.feature(message),
+            Message::Extension(message) => return self.extension(message),
             Message::Client(client) => self.set_client(client),
             Message::Motd(motd, nowhere) => {
                 self.sessions[self.active].server.motd = motd;
@@ -816,7 +895,7 @@ impl App {
                 }
                 let Some(session) = self.sessions.get(self.active) else { return Task::none() };
                 let draft = self.composer.text();
-                let hints = if self.client.command_hints { commands::hints(&draft, &session.server.commands) } else { Vec::new() };
+                let hints = if self.client.command_hints { commands::hints(&draft, &session.server.commands, self.extensions.commands()) } else { Vec::new() };
                 if let Some((hint, _)) = hints.into_iter().next() {
                     return self.update(Message::Complete(hint));
                 }
@@ -884,6 +963,13 @@ impl App {
                     self.folded.insert(group);
                 }
             }
+            Message::RefreshUsers => {
+                let Session { model, sender: Some(sender), .. } = &mut self.sessions[self.active] else { return Task::none() };
+                // The end of the answer also asks who is away.
+                if model.asks_names() {
+                    let _ = sender.send(Command::Raw("NAMES".into(), vec![model.buffers[&model.active].name.clone()]));
+                }
+            }
             Message::ShowAnswered(number) => {
                 let model = &mut self.sessions[self.active].model;
                 for _ in 0..MAX_PAGES {
@@ -942,6 +1028,9 @@ impl App {
                 if let Some(menu) = &mut self.person_menu {
                     menu.at = Some(at);
                 }
+                if let Some(menu) = &mut self.message_menu {
+                    menu.at = Some(at);
+                }
             }
             Message::MenuInvites => {
                 if let Some(menu) = &mut self.person_menu {
@@ -951,6 +1040,48 @@ impl App {
             // It is closed already, like by every other message.
             Message::CloseMenu | Message::WhoisLate => {}
             Message::Act(nick, act) => return self.act(&nick, act),
+            Message::MessageMenu(number) => self.message_menu = Some(MessageMenu { number, at: None, full: true }),
+            Message::CopyMessage(number) => {
+                let model = &self.sessions[self.active].model;
+                let Some(line) = model.buffers[&model.active].line(number) else { return Task::none() };
+                let whole = line.text.clone();
+                return chat_text::selected().then(move |text| clipboard::write(if text.is_empty() { whole.clone() } else { text }));
+            }
+            Message::Bookmark(number) => {
+                let Session { server, model, .. } = &self.sessions[self.active];
+                let buffer = &model.buffers[&model.active];
+                let Some(mark) = buffer.line(number).and_then(|line| Bookmark::new(&server.id, &buffer.name, line)) else { return Task::none() };
+                match self.bookmarks.iter().position(|other| *other == mark) {
+                    Some(index) => drop(self.bookmarks.remove(index)),
+                    None => self.bookmarks.insert(0, mark),
+                }
+                self.save_bookmarks();
+            }
+            Message::Bookmarks => self.shows_bookmarks = true,
+            Message::RemoveBookmark(index) => {
+                if index < self.bookmarks.len() {
+                    self.bookmarks.remove(index);
+                    self.save_bookmarks();
+                }
+            }
+            Message::GoToBookmark(index) => {
+                let Some(mark) = self.bookmarks.get(index).cloned() else { return Task::none() };
+                let Some(index) = self.sessions.iter().position(|session| session.server.id == mark.server) else { return Task::none() };
+                self.shows_bookmarks = false;
+                let opened = self.update(Message::Open(index, mark.chat.clone()));
+                let model = &mut self.sessions[index].model;
+                let Some(number) = model.reveal(&mark) else {
+                    self.composer.fail(t("The bookmarked message is not in the history", "Wiadomości z zakładki nie ma w historii"));
+                    return Task::batch([opened, self.forget_error()]);
+                };
+                let line = model.buffers[&model.active].line(number);
+                // One that is hidden could not be shown.
+                self.revealed.extend(line.filter(|line| line.ignored).map(view::hidden_key));
+                self.found = Some((number, Instant::now()));
+                let wait = tokio::time::sleep;
+                let forget = Task::perform(async move { wait(FOUND_TIME).await }, |()| Message::ForgetFound);
+                return opened.chain(Task::batch([show_mark(FOUND_ID, 0.5), forget]));
+            }
             Message::ForgetFound => self.found = self.found.filter(|(_, since)| since.elapsed() < FOUND_TIME),
             Message::ShowOlder => self.sessions[self.active].model.show_older(),
             Message::Link(url) if url.starts_with(view::SPOILER) => {
@@ -1142,8 +1273,10 @@ impl App {
                     _ => None,
                 };
                 let has_motd = matches!(message.command, Command::Response(Response::RPL_ENDOFMOTD, _));
+                let copy = message.clone();
                 session.model.receive(*message);
                 let alert = session.model.alert.take();
+                self.luna_event(index, &copy);
                 if changed {
                     self.save_servers();
                 }
@@ -1161,6 +1294,7 @@ impl App {
             Event::Closed(reason) => {
                 session.connection = None;
                 session.sender = None;
+                session.luna.disconnected();
                 session.model.note(SERVER, format!("{}: {reason}", t("Disconnected", "Rozłączono")));
                 session.closed = Some(reason);
                 if session.connected_at.take().is_some_and(|time| time.elapsed() >= STABLE) {
@@ -1265,6 +1399,7 @@ impl App {
             new.motd_seen = session.server.motd_seen;
             let old = std::mem::replace(&mut session.server, new);
             session.refresh();
+            session.show_faces(&self.client, &self.shared);
             if session.server.luna_logs != old.luna_logs {
                 let history = self.history(&self.sessions[index].server);
                 self.sessions[index].model.set_history(history);
@@ -1345,6 +1480,14 @@ impl App {
             self.ignore(name == "ignore", mask);
             return true;
         }
+        if let Some((name, _)) = &own {
+            let is_custom = self.sessions.get(self.active).is_some_and(|session| commands::run(draft, &session.server.commands).is_some());
+            let args = draft.split_once(' ').map_or("", |(_, args)| args);
+            let chat = self.open_chat();
+            if !is_custom && self.extensions.run(name, args, chat) {
+                return true;
+            }
+        }
         let Some(Session { server, model, wanted, motd_asked, sender: Some(sender), .. }) = self.sessions.get_mut(self.active) else { return false };
         let active = model.buffers[&model.active].name.clone();
         let in_chat = model.active != SERVER;
@@ -1392,9 +1535,10 @@ impl App {
                     Ok(())
                 })
             }
-            "me" if in_chat && !rest.is_empty() => sender.send_action(&active, rest).map(|()| {
-                model.sent(&active, &format!("\u{1}ACTION {rest}\u{1}"));
-            }),
+            "me" if in_chat && !rest.is_empty() => {
+                let text = format!("\u{1}ACTION {rest}\u{1}");
+                sender.send_privmsg(&active, &text).map(|()| model.sent(&active, &text))
+            }
             "query" if !rest.is_empty() => {
                 let (nick, text) = rest.split_once(' ').unwrap_or((rest, ""));
                 model.open(nick);
@@ -1692,6 +1836,34 @@ mod tests {
         app.sessions[0].server.motd = Some(Motd::Always);
         app.client.motd = Motd::Never;
         assert!(!connect(&mut app, "c"), "never on any server");
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn bookmarks_survive_a_restart_and_reopen_a_closed_conversation() {
+        let root = std::env::temp_dir().join(format!("luna-bookmarks-{}", servers::new_id()));
+        let list = r##"[{"id":"s","host":"h","port":1,"tls":false,"nick":"me","connect":false,"channels":[]},{"id":"t","host":"h","port":1,"tls":false,"nick":"me","connect":false,"channels":["#a"]}]"##;
+        std::fs::create_dir_all(root.join("luna-native")).unwrap();
+        std::fs::write(root.join("luna-native/servers.json"), list).unwrap();
+        let mut app = App::load(root.clone());
+        app.sessions[1].model.receive(":ala!a@h PRIVMSG #a :keep this\r\n".parse().unwrap());
+        let _ = app.update(Message::Open(1, "#a".into()));
+        let _ = app.update(Message::Bookmark(app.sessions[1].model.buffers["#a"].first));
+        app.leave("#a");
+        drop(app);
+
+        let mut app = App::load(root.clone());
+        assert_eq!(app.bookmarks.len(), 1);
+        let _ = app.update(Message::Open(0, model::SERVER.into()));
+        let _ = app.update(Message::Bookmarks);
+        let _ = app.update(Message::GoToBookmark(0));
+        assert_eq!((app.active, app.sessions[1].model.active.as_str(), app.shows_bookmarks), (1, "#a", false));
+        let (number, _) = app.found.unwrap();
+        assert_eq!(app.sessions[1].model.buffers["#a"].line(number).unwrap().text, "keep this");
+        // The same button takes it away.
+        let _ = app.update(Message::Bookmark(number));
+        assert!(app.bookmarks.is_empty() && bookmarks::load(&root.join("luna-native")).0.is_empty());
+        let _ = app.update(Message::GoToBookmark(0));
         std::fs::remove_dir_all(root).unwrap();
     }
 }

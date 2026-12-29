@@ -54,6 +54,8 @@ pub struct Server {
     /// Fingerprint of the message of the day that was shown last.
     pub motd_seen: Option<u64>,
     pub commands: Vec<Custom>,
+    /// Whether pictures of people are shown and ours is shared.
+    pub avatars: bool,
 }
 
 impl Default for Server {
@@ -82,6 +84,7 @@ impl Default for Server {
             replies: None,
             motd_seen: None,
             commands: Vec::new(),
+            avatars: false,
         }
     }
 }
@@ -267,6 +270,13 @@ pub struct Client {
     pub headers: Vec<Header>,
 
     pub updates: Updates,
+
+    /// Whether other Lunas are told about this one, which the features below need.
+    pub announce: bool,
+    /// Pictures of people, also turned on for each server.
+    pub avatars: bool,
+    /// Whether messages can be sent on to another channel.
+    pub forward: bool,
 }
 
 impl Client {
@@ -342,6 +352,9 @@ impl Default for Client {
             uploads: Uploads::default(),
             headers: Vec::new(),
             updates: Updates::Ask,
+            announce: true,
+            avatars: false,
+            forward: false,
         }
     }
 }
@@ -371,18 +384,23 @@ pub fn new_id() -> String {
 /// Returns the servers, and a message when the file was unreadable. Such a file is kept under
 /// another name, so the next save does not destroy it.
 pub fn load(dir: &Path) -> (Vec<Server>, Option<String>) {
-    let path = dir.join(SERVERS);
+    load_list(dir, SERVERS, "The server list")
+}
+
+/// `what` names the list in the message.
+pub fn load_list<T: serde::de::DeserializeOwned>(dir: &Path, name: &str, what: &str) -> (Vec<T>, Option<String>) {
+    let path = dir.join(name);
     let error = match std::fs::read_to_string(&path) {
         Ok(json) => match serde_json::from_str(&json) {
-            Ok(servers) => return (servers, None),
+            Ok(list) => return (list, None),
             Err(error) => error.to_string(),
         },
         Err(error) if error.kind() == io::ErrorKind::NotFound => return (Vec::new(), None),
         Err(error) => error.to_string(),
     };
-    let kept = dir.join(format!("servers-broken-{}.json", new_id()));
+    let kept = dir.join(format!("{}-broken-{}.json", name.trim_end_matches(".json"), new_id()));
     let _ = std::fs::rename(&path, &kept);
-    (Vec::new(), Some(format!("The server list could not be read ({error}). It was kept as {}", kept.display())))
+    (Vec::new(), Some(format!("{what} could not be read ({error}). It was kept as {}", kept.display())))
 }
 
 pub fn save(dir: &Path, servers: &[Server]) -> io::Result<()> {
@@ -401,7 +419,7 @@ pub fn save_trusted(dir: &Path, hosts: &BTreeSet<String>) -> io::Result<()> {
 
 /// Forgets all settings and servers. The history stays.
 pub fn reset(dir: &Path) -> io::Result<()> {
-    for name in [CLIENT, TRUSTED, crate::alerts::FILE, SERVERS] {
+    for name in [CLIENT, TRUSTED, crate::alerts::FILE, crate::luna::FILE, crate::reactions::FILE, SERVERS] {
         match std::fs::remove_file(dir.join(name)) {
             Err(error) if error.kind() != io::ErrorKind::NotFound => return Err(error),
             _ => {}

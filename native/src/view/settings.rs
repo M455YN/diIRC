@@ -126,13 +126,13 @@ fn tile<'a>(image: &'static [u8], label: &'a str, about: &'a str, selected: bool
 }
 
 /// A button that stands out while its value is chosen.
-fn chosen(selected: bool) -> impl Fn(&Theme, button::Status) -> button::Style {
+fn chosen(selected: bool) -> impl Fn(&Theme, motion::Status) -> motion::Style {
     move |_, status| {
-        let hovered = matches!(status, button::Status::Hovered | button::Status::Pressed);
-        button::Style {
+        let hovered = matches!(status, motion::Status::Hovered | motion::Status::Pressed);
+        motion::Style {
             background: Some(if selected { INDIGO.scale_alpha(0.1) } else { colors().input }.into()),
             border: border::rounded(8).width(1).color(if selected { INDIGO } else if hovered { colors().outline } else { colors().line }),
-            ..button::Style::default()
+            ..motion::Style::default()
         }
     }
 }

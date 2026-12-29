@@ -8,11 +8,11 @@ use crate::model::{Known, Whois};
 use crate::{Act, Menu};
 
 const WIDTH: f32 = 208.0;
-const ENTRY: f32 = 32.0;
+pub(super) const ENTRY: f32 = 32.0;
 const MARGIN: f32 = 8.0;
 const FRAME: f32 = 5.0;
 
-fn entry<'a>(image: &'static [u8], color: Color, label: String, message: Option<Message>) -> Element<'a, Message> {
+pub(super) fn entry<'a>(image: &'static [u8], color: Color, label: String, message: Option<Message>) -> Element<'a, Message> {
     let is_off = message.is_none();
     let shade = |color: Color| if is_off { color.scale_alpha(0.5) } else { color };
     let label = container(text(label).color(shade(colors().title)).line_height(LINE).wrapping(text::Wrapping::None)).width(Fill).clip(true);
@@ -24,7 +24,7 @@ fn entry<'a>(image: &'static [u8], color: Color, label: String, message: Option<
 fn framed<'a>(entries: Element<'a, Message>, left: f32, top: f32) -> Element<'a, Message> {
     let frame = container(entries).padding(FRAME).width(WIDTH);
     let frame = frame.style(|_| container::background(colors().menu).border(border::rounded(8).width(1).color(colors().line)));
-    container(opaque(frame)).padding(padding::left(left).top(top)).into()
+    container(motion::unfold(opaque(frame), false)).padding(padding::left(left).top(top)).into()
 }
 
 impl Menu {
@@ -86,7 +86,7 @@ impl Menu {
         let left = at.x.min(window.width - WIDTH - MARGIN).max(MARGIN);
         let top = at.y.min(window.height - height - MARGIN).max(MARGIN);
         let menu = framed(column(entries).into(), left, top);
-        let Some(index) = invite_at.filter(|_| self.invites) else { return menu };
+        let Some(index) = invite_at.filter(|_| self.invites) else { return stack![menu].into() };
 
         let channels: Vec<_> = model.invite_channels().map(|name| entry(HASH, grey, name.into(), act(Act::Invite(name.into())))).collect();
         let height = channels.len().max(1) as f32 * ENTRY + 2.0 * FRAME;

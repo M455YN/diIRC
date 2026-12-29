@@ -455,6 +455,36 @@ pub fn logo(png: &str, size: f32, corner: f32) -> Option<Picture> {
     decode(&BASE64.decode(png).ok()?, Size::new(size, size), 2.0, corner, false)
 }
 
+/// Turns an image file into the picture shown to other Lunas: a `data:` address of at most `max` characters.
+pub fn read_face(path: &Path, max: usize) -> Option<String> {
+    if std::fs::metadata(path).ok()?.len() > MAX_IMAGE_BYTES as u64 {
+        return None;
+    }
+    let image = open(&std::fs::read(path).ok()?)?.resize_to_fill(64, 64, FilterType::Lanczos3);
+    let address = |format: &str, bytes: &[u8]| format!("data:image/{format};base64,{}", BASE64.encode(bytes));
+    let mut webp = Cursor::new(Vec::new());
+    DynamicImage::ImageRgba8(image.to_rgba8()).write_to(&mut webp, ImageFormat::WebP).ok()?;
+    let webp = address("webp", webp.get_ref());
+    if webp.len() <= max {
+        return Some(webp);
+    }
+    // JPEG has no transparency, so what is behind it becomes white.
+    let mut plain = RgbaImage::from_pixel(64, 64, image::Rgba([255; 4]));
+    image::imageops::overlay(&mut plain, &image.to_rgba8(), 0, 0);
+    let plain = DynamicImage::ImageRgba8(plain).into_rgb8();
+    [90, 80, 65, 50, 35, 20].into_iter().find_map(|quality| {
+        let mut jpeg = Vec::new();
+        image::codecs::jpeg::JpegEncoder::new_with_quality(&mut jpeg, quality).encode_image(&plain).ok()?;
+        Some(address("jpeg", &jpeg)).filter(|face| face.len() <= max)
+    })
+}
+
+/// A picture that a Luna sent, round and ready to be shown.
+pub fn face(address: &str) -> Option<Picture> {
+    let (_, data) = address.strip_prefix("data:image/")?.split_once(";base64,")?;
+    logo(data, 64.0, 32.0)
+}
+
 fn round_corners(image: &mut RgbaImage, radius: f32) {
     let (width, height) = (image.width() as f32, image.height() as f32);
     let radius = radius.min(width / 2.0).min(height / 2.0);
@@ -793,6 +823,23 @@ mod tests {
         assert_eq!(save("..\\..\\a:b.png").unwrap(), "Luna-______a_b.png");
         assert!(save_as(&folder, "a.png", b"MZ not an image").is_err());
         std::fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[test]
+    fn a_face_fits_into_the_messages_and_opens_again() {
+        let file = std::env::temp_dir().join(format!("luna-face-{}.png", crate::servers::new_id()));
+        // Noise is the hardest to make small.
+        let mut seed = 1u32;
+        let noise = RgbaImage::from_fn(200, 120, |_, _| {
+            seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            image::Rgba([(seed >> 8) as u8, (seed >> 16) as u8, (seed >> 24) as u8, 255])
+        });
+        noise.save(&file).unwrap();
+        let made = read_face(&file, crate::luna::MAX_FACE).unwrap();
+        std::fs::remove_file(&file).unwrap();
+        assert!(made.len() <= crate::luna::MAX_FACE && made.starts_with("data:image/jpeg;base64,"));
+        assert_eq!(face(&made).unwrap().size, Size::new(64.0, 64.0));
+        assert!(face("data:image/png;base64,AAAA").is_none() && face("https://x/y.png").is_none());
     }
 
     #[test]

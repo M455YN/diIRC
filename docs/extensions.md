@@ -55,5 +55,28 @@ Everything an extension can do. Each call goes to the app, which checks it.
 
 ## Not (yet) available
 
-Reading chat events, sending messages, a store or update channel. Extensions are limited to commands, dialogs,
+Reading chat events, sending messages, automatic updates. Extensions are limited to commands, dialogs,
 settings and network for now.
+
+## The native client
+
+`native/` runs the same files, in QuickJS instead of an iframe. An extension there has the language itself, `URL`, `URLSearchParams` and `luna`, but
+nothing of a browser: no DOM, `setTimeout`, `TextEncoder` or WebCrypto. It may use 64 MB and calculate for 5 seconds
+without a break; one that needs more is stopped. Without any extension turned on, the engine is not started.
+
+### The store
+
+*Luna features → Extensions → Extension store* (native client only) takes a place with `.js` files and offers to install or
+update them. Installing always shows the permissions first. Nothing is updated by itself.
+
+* **A folder**, also a shared one: `\\server\luna`. On Windows Server: create a folder, copy the `.js` files into it and
+  share it. Give the users *Read* only.
+* **A web address** that lists its files, over `https://`: IIS with *Directory Browsing* turned on, nginx with
+  `autoindex on`. Only files directly in that folder count. A certificate that the system does not trust can be approved by
+  its fingerprint, like for extensions.
+
+[`extensions/examples/store`](../extensions/examples/store) is an example store with one extension, a dice roller: enter the path of that folder,
+or copy it to a server.
+
+There is no index file: name, version and description come from the manifests, and of several versions of an extension the
+newest one is offered. The files are **not signed**, so whoever can write to the folder decides what the users are offered.

@@ -97,14 +97,18 @@ pub(super) fn top<'a>(title: &'a str, about: &'a str, query: &str, search: impl 
 }
 
 /// The list of tabs next to what they show.
-pub(super) fn tabbed<'a>(tabs: impl Iterator<Item = (&'a str, &'static [u8], bool, Message)>, content: Element<'a, Message>) -> Element<'a, Message> {
+pub(super) fn tabbed<'a>(tabs: impl Iterator<Item = (impl text::IntoFragment<'a>, &'static [u8], bool, Message)>, content: Element<'a, Message>) -> Element<'a, Message> {
+    beside(tabs, scroll(container(content).padding([16, 24])).height(Fill).into())
+}
+
+/// The same for content that scrolls by itself.
+pub(super) fn beside<'a>(tabs: impl Iterator<Item = (impl text::IntoFragment<'a>, &'static [u8], bool, Message)>, content: Element<'a, Message>) -> Element<'a, Message> {
     let tabs = tabs.map(|(label, image, selected, message)| {
         let color = if selected { colors().link } else { colors().body };
         let content = row![icon(image, 16.0, color), text(label).font(SEMIBOLD).color(color)].spacing(10).align_y(Center);
         button(content).width(Fill).padding([8, 12]).style(flat(selected.then_some(INDIGO.scale_alpha(0.2)), 6.0)).on_press(message).into()
     });
     let tabs = container(column(tabs).spacing(4)).padding(12).width(208).height(Fill).style(|_| container::background(colors().side));
-    let content = scroll(container(content).padding([16, 24])).height(Fill);
     row![tabs, bar(1, Fill, colors().edge, border::radius(0)), content].height(Fill).into()
 }
 
@@ -134,17 +138,19 @@ pub(super) fn lines<'a>(content: &'a text_editor::Content, hint: &'a str, messag
         .size(12)
         .padding(10)
         .height(90)
-        .style(|_, status| {
-            let focused = matches!(status, text_editor::Status::Focused { .. });
-            text_editor::Style {
-                background: colors().input.into(),
-                border: border::rounded(4).width(1).color(if focused { colors().accent } else { colors().line }),
-                placeholder: colors().muted,
-                value: colors().title,
-                selection: INDIGO.scale_alpha(0.6),
-            }
-        })
+        .style(editor_style)
         .into()
+}
+
+pub(super) fn editor_style(_: &Theme, status: text_editor::Status) -> text_editor::Style {
+    let focused = matches!(status, text_editor::Status::Focused { .. });
+    text_editor::Style {
+        background: colors().input.into(),
+        border: border::rounded(4).width(1).color(if focused { colors().accent } else { colors().line }),
+        placeholder: colors().muted,
+        value: colors().title,
+        selection: INDIGO.scale_alpha(0.6),
+    }
 }
 
 impl Form {

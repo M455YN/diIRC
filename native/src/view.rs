@@ -1,7 +1,9 @@
 //! The interface. Sizes, colours and texts follow the React client (`src/components`, `src/locales`).
 
 mod composer;
+mod features;
 mod form;
+mod message_menu;
 mod markdown;
 mod palette;
 mod person;
@@ -17,22 +19,25 @@ use iced::font::{Style, Weight};
 use iced::widget::scrollable::{Direction, Rail, Scrollbar, Scroller};
 use iced::widget::svg::Handle;
 use iced::widget::{
-    button, checkbox, column, container, hover, mouse_area, opaque, pick_list, responsive, rich_text, row, scrollable, sensor, space, stack, svg,
-    text, text_input, toggler, tooltip,
+    checkbox, column, container, hover, mouse_area, opaque, pick_list, responsive, rich_text, row, scrollable, sensor, space, stack, svg,
+    text, text_input, tooltip,
 };
 use iced::overlay::menu;
 use iced::{border, color, mouse, padding, Background, Border, Center, Color, Element, Fill, FillPortion, Font, Length, Point, Settings, Shadow, Size, Theme};
 
 use crate::alerts::{Alert, Channels, Rules, Scope, Tone};
+use crate::bookmarks::Bookmark;
 use crate::chat_text::ChatText;
 use crate::composer::Compose;
 use crate::link::{self, split_links};
 use crate::media::{self, file_name, Content, Kind, Media, Page, Picture, State, Tweet, AVATAR, VIDEO};
 use crate::model::{is_channel, Buffer, Line, SERVER};
 use crate::picture::Show;
+use crate::motion::{self, button, Paint, Shown};
 use crate::repaint::{as_log, as_one_area};
 use crate::servers::{Client, Colors, Motd, Names, Status};
 use crate::{dates, events, update};
+use crate::reactions;
 use crate::reply::{self, Reply};
 use crate::{App, Card, Link, Message, Offer, Over, Panel, Person, Prompt, Rule, Session, Viewer, FOUND_ID, LINES_ID, NEW_ID, PERSON_ID, PROMPT_ID};
 
@@ -72,6 +77,8 @@ icons! {
     CHEVRON_DOWN = "chevron-down";
     CHEVRON_RIGHT = "chevron-right";
     CLOCK = "clock";
+    BOOKMARK = "bookmark";
+    BOOKMARK_SOLID = "bookmark-solid";
     CODE = "code";
     CODE_BLOCK = "square-code";
     COMMAND = "command";
@@ -113,6 +120,11 @@ icons! {
     TYPE = "type";
     UPLOAD = "upload";
     REPLY = "reply";
+    ORBIT = "orbit";
+    FORWARD = "forward";
+    PUZZLE = "puzzle";
+    SEND = "send";
+    FOLDER = "folder";
     SHIELD_OFF = "shield-off";
     MIC_OFF = "mic-off";
     USER_PLUS = "user-plus";
@@ -154,6 +166,11 @@ const ROLES: [(char, &str, &str, &[u8], Color); 6] = [
     ('+', "Voiced", "Voice", MIC, color!(0x3b82f6)),
     (' ', "Users", "Użytkownicy", USER, color!(0x808080)),
 ];
+
+/// The place in `ROLES` of the highest role, if someone has any.
+fn role_of(prefixes: &str) -> Option<usize> {
+    ROLES[..ROLES.len() - 1].iter().position(|role| prefixes.starts_with(role.0))
+}
 
 /// What someone with each of these roles is called.
 const ROLE_NAMES: [Both; ROLES.len() - 1] = [
@@ -259,17 +276,15 @@ impl App {
         }
 
         let mut layers = stack![content.width(Fill).height(Fill)];
-        if let (Some(card), Some(session)) = (&self.card, session) {
-            layers = layers.push(responsive(move |window| self.person_card(session, card, window)));
-        }
-        if let (Some(menu), Some(session)) = (&self.person_menu, session) {
-            layers = layers.push(menu.view(self, session));
-        }
-        if let (true, Some(session)) = (self.menu, session) {
+        // Those that are not shown keep their place, or the windows above would appear again.
+        layers = layers.push(self.card.as_ref().zip(session).map(|(card, session)| responsive(move |window| self.person_card(session, card, window))));
+        layers = layers.push(self.person_menu.as_ref().zip(session).map(|(menu, session)| menu.view(self, session)));
+        layers = layers.push(self.message_menu.as_ref().zip(session).map(|(menu, session)| menu.view(self, session)));
+        layers = layers.push(session.filter(|_| self.menu).map(|session| {
             let left = if shown(Panel::Servers) { 80.0 } else { 8.0 };
-            let menu = container(opaque(server_menu(session))).padding(padding::left(left).top(52));
-            layers = layers.push(mouse_area(space().width(Fill).height(Fill)).on_press(Message::Menu)).push(menu);
-        }
+            let menu = container(motion::unfold(opaque(server_menu(session)), false)).padding(padding::left(left).top(52));
+            stack![mouse_area(space().width(Fill).height(Fill)).on_press(Message::Menu), menu]
+        }));
         if let Some(form) = &self.form {
             layers = layers.push(sheet(form.view(self), session.is_some()));
             if form.closing {
@@ -294,12 +309,24 @@ impl App {
             layers = layers.push(dialog(self.alert_settings(scope), true));
         } else if let Some(viewer) = &self.viewer {
             layers = layers.push(viewer.view());
+        } else if self.shows_bookmarks {
+            layers = layers.push(dialog(self.bookmark_list(), true));
         } else if let Some(whois) = session.and_then(|session| session.model.whois.as_ref()).filter(|_| self.whois) {
             layers = layers.push(dialog(whois.view(&self.client), true));
         } else if let Some(session) = session.filter(|session| session.motd_due) {
             layers = layers.push(dialog(self.motd(session), true));
         } else if let Some(offer) = &self.offer {
             layers = layers.push(dialog(offer.view(), !offer.installing));
+        }
+        if self.form.is_none() && self.settings.is_none() {
+            if let Some(tab) = self.features {
+                layers = layers.push(sheet(self.features(tab), true));
+            } else if let (Some(forward), Some(session)) = (&self.forward, session) {
+                layers = layers.push(dialog(features::forward(forward, session), true));
+            }
+        }
+        if let Some(shown) = self.extensions.dialogs.front() {
+            layers = layers.push(dialog(features::extension_dialog(shown), true));
         }
         layers.into()
     }
@@ -347,6 +374,7 @@ impl App {
             add,
             bar(40, 2, colors().line, border::radius(1)),
             scrollable(servers).direction(Direction::Vertical(Scrollbar::hidden())).height(Fill),
+            round(ORBIT, features::TITLE.get(), Some(Message::Feature(features::Do::Open(features::Tab::Settings)))),
             round(BELL, t("Notifications", "Powiadomienia"), Some(Message::Alerts(Scope::All))),
             round(SETTINGS, t("Settings", "Ustawienia"), Some(Message::Settings)),
         ]
@@ -436,7 +464,7 @@ impl App {
         let image = if channel {
             icon(HASH, 20.0, if selected { colors().body } else if unread { colors().link } else if muted { colors().faint } else { colors().muted })
         } else {
-            avatar(&buffer.name, 28.0)
+            avatar(&buffer.name, 28.0, self.sessions[self.active].face(&buffer.name))
         };
         let crossed = muted && !selected && !unread;
         let span = text::Span::<(), Font>::new(title(&buffer.name)).strikethrough(crossed);
@@ -497,7 +525,7 @@ impl App {
         header = header.push(if key == SERVER || is_channel(key) {
             name.into()
         } else {
-            person(row![avatar(&buffer.name, 32.0), name].spacing(8).align_y(Center), Person::Partner, self.over.as_ref())
+            person(row![avatar(&buffer.name, 32.0, session.face(&buffer.name)), name].spacing(8).align_y(Center), Person::Partner, self.over.as_ref())
         });
         let topic = match (is_channel(key), buffer.topic.as_str()) {
             (false, _) => row![],
@@ -517,6 +545,8 @@ impl App {
             Status::Never => false,
         };
         header = header.push(shows_status.then(|| status(session)));
+        let bookmarks = button(icon(BOOKMARK, 20.0, colors().muted)).padding(6).style(flat(None, 8.0)).on_press(Message::Bookmarks);
+        header = header.push(tooltip(bookmarks, tip_box(t("Bookmarks", "Zakładki")), tooltip::Position::Bottom));
         if key != SERVER {
             let bell = icon(if is_channel(key) && self.is_muted(key) { BELL_OFF } else { BELL }, 20.0, colors().muted);
             let scope = Scope::Chat(session.server.id.clone(), buffer.name.clone());
@@ -553,12 +583,16 @@ impl App {
         }
         let names = session.server.names.unwrap_or(self.client.names);
         let look = Look {
+            session,
             client: &self.client,
             me: &session.model.nick,
             media: self.client.previews.then_some(&self.media),
             folds: session.server.fold_images.unwrap_or(self.client.fold_images),
             revealed: &self.revealed,
             can_reply: key != SERVER,
+            can_react: key != SERVER && session.sender.is_some(),
+            bookmarks: self.bookmarks.iter().filter(|mark| mark.is_in(&session.server.id, &buffer.name)).collect(),
+            reactions: self.shared.reactions.chat(&session.server.id, &buffer.name),
             found: self.found.map(|(number, _)| number),
             answered: self.composer.reply.as_ref().map(|(number, _)| *number),
             over: self.over.as_ref(),
@@ -566,7 +600,7 @@ impl App {
         let new_from = buffer.lines.len().checked_sub(buffer.fresh).filter(|_| buffer.fresh > 0);
         // Everything else the server says has its own place, where nothing is left out.
         let events = (key != SERVER).then(|| {
-            let lines = buffer.lines.iter().map(|line| line.nick.is_none().then_some(line.text.as_str()));
+            let lines = buffer.lines.iter().map(|line| (line.nick.is_none() && !line.is_gap()).then_some(line.text.as_str()));
             events::arrange(lines, &self.client.events, self.client.fold_events, new_from, polish())
         });
         let mut previous: Option<&Line> = None;
@@ -581,13 +615,20 @@ impl App {
                 lines = lines.push(space());
                 continue;
             }
+            if line.is_gap() {
+                let label = text(t("Later messages are left out here", "Tu pominięto późniejsze wiadomości")).size(12).font(ITALIC).color(colors().muted);
+                let line = || container(bar(Fill, 1, colors().line, border::radius(0))).width(Fill);
+                lines = lines.push(container(row![line(), label, line()].spacing(12).align_y(Center)).padding([12, 16]));
+                previous = None;
+                continue;
+            }
             if line.nick.is_none() {
                 let shown = if let events::Row::Folded(text) = row { text.clone() } else { system_text(&line.text, polish()) };
                 lines = lines.push(event(line, &shown, &look));
                 previous = None;
                 continue;
             }
-            let hidden = format!("{SPOILER}{}-{}", line.time, line.text);
+            let hidden = hidden_key(line);
             if line.ignored && !self.revealed.contains(&hidden) {
                 lines = lines.push(ignored(line, hidden, &look));
                 previous = None;
@@ -595,7 +636,8 @@ impl App {
             }
             let compact = !is_new && previous.is_some_and(|previous| continues(previous, line));
             let name = line.nick.as_deref().map(|nick| session.model.display_name(nick, names));
-            lines = lines.push(message(line, buffer.first + index as i64, name, compact, &look));
+            let number = buffer.first + index as i64;
+            lines = lines.push(mouse_area(message(line, number, name, compact, &look)).on_right_press(Message::MessageMenu(number)));
             previous = Some(line);
         }
 
@@ -610,32 +652,46 @@ impl App {
         if let Some(popup) = &self.composer.popup {
             let close = Message::Compose(Compose::Popup(None));
             above = above.push(mouse_area(space().width(Fill).height(Fill)).on_press(close));
-            above = above.push(container(self.composer.popup(popup)).padding(padding::horizontal(16)).align_right(Fill).align_bottom(Fill));
+            above = above.push(container(motion::unfold(self.composer.popup(popup), true)).padding(padding::horizontal(16)).align_right(Fill).align_bottom(Fill));
         }
         column![above, self.message_field(session, buffer)].width(Fill).into()
     }
 
     fn users<'a>(&'a self, session: &'a Session, buffer: &'a Buffer) -> Element<'a, Message> {
         let names = session.server.names.unwrap_or(self.client.names);
+        const USERS_GROUP: usize = ROLES.len() - 1;
+        const AWAY_GROUP: usize = ROLES.len();
+        let is_grouped = self.client.group_roles;
         // The map sorts by nick, so every group is sorted too.
-        let mut groups: [Vec<&str>; ROLES.len()] = Default::default();
+        let mut groups: [Vec<&str>; ROLES.len() + 1] = Default::default();
         for (prefixes, nick) in buffer.members.values() {
-            let role = ROLES.iter().position(|role| self.client.group_roles && prefixes.starts_with(role.0)).unwrap_or(ROLES.len() - 1);
-            groups[role].push(nick);
+            let group = match role_of(prefixes) {
+                _ if !is_grouped => USERS_GROUP,
+                _ if session.model.away(nick).is_some() => AWAY_GROUP,
+                role => role.unwrap_or(USERS_GROUP),
+            };
+            groups[group].push(nick);
         }
         if names != Names::Nick {
             groups.iter_mut().for_each(|group| group.sort_by_cached_key(|nick| session.model.display_name(nick, names).to_lowercase()));
         }
-        let mut list = column![container(caption(format!("{} — {}", t("Users", "Użytkownicy"), buffer.members.len()))).padding(padding::all(8).top(0))];
-        let has_roles = groups[..ROLES.len() - 1].iter().any(|group| !group.is_empty());
+        let mut title = row![container(caption(format!("{} — {}", t("Users", "Użytkownicy"), buffer.members.len()))).width(Fill)].align_y(Center);
+        if session.sender.is_some() {
+            let refresh = button(motion::turning(REFRESH, 14.0, colors().muted, buffer.refreshed)).padding(4).style(flat(None, 4.0)).on_press(Message::RefreshUsers);
+            title = title.push(tooltip(refresh, tip_box(t("Refresh user list", "Odśwież listę użytkowników")), tooltip::Position::Bottom));
+        }
+        let mut list = column![container(title.height(22)).padding(padding::all(8).top(0).bottom(4))];
+        // A lone group of plain users would only repeat the title.
+        let has_headers = groups.iter().enumerate().any(|(index, group)| index != USERS_GROUP && !group.is_empty());
         // shortcut: the whole list is laid out, so it is cut; virtualize it to show everyone.
         let mut room = VISIBLE_MEMBERS;
         let mut hidden = 0;
-        for (index, ((_, en, pl, image, color), nicks)) in ROLES.into_iter().zip(groups).enumerate() {
+        let titles = ROLES.into_iter().chain([(' ', "Away", "Nieobecni", USER, colors().muted)]);
+        for (index, ((_, en, pl, image, color), nicks)) in titles.zip(groups).enumerate() {
             let folded = self.folded.contains(&index);
-            if has_roles && !nicks.is_empty() {
+            if has_headers && !nicks.is_empty() {
                 let mut header = row![icon(if folded { CHEVRON_RIGHT } else { CHEVRON_DOWN }, 12.0, colors().muted)].spacing(6).align_y(Center);
-                if index < ROLES.len() - 1 {
+                if index < USERS_GROUP {
                     header = header.push(icon(image, 14.0, color));
                 }
                 header = header.push(caption(format!("{} — {}", t(en, pl), nicks.len())));
@@ -647,7 +703,12 @@ impl App {
             hidden += nicks.len().saturating_sub(room);
             for nick in nicks.into_iter().take(room) {
                 room -= 1;
-                list = list.push(self.user(session, nick, session.model.display_name(nick, names)));
+                // Inside the group of a role the header already tells it.
+                let role = buffer.members.get(&nick.to_lowercase()).and_then(|(prefixes, _)| role_of(prefixes)).filter(|_| !is_grouped || index == AWAY_GROUP);
+                let user = self.user(session, nick, session.model.display_name(nick, names), role);
+                // The panel's colour over it makes it paler.
+                let veil = container(space()).width(Fill).height(Fill).style(|_| container::background(colors().side.scale_alpha(0.4)));
+                list = list.push(if index == AWAY_GROUP { stack![user, veil].into() } else { user });
             }
         }
         if hidden > 0 {
@@ -662,7 +723,7 @@ impl App {
         .into()
     }
 
-    fn user<'a>(&'a self, session: &'a Session, nick: &'a str, name: &'a str) -> Element<'a, Message> {
+    fn user<'a>(&'a self, session: &'a Session, nick: &'a str, name: &'a str, role: Option<usize>) -> Element<'a, Message> {
         let status = |label: String, color| text(label).size(11).color(color).line_height(text::LineHeight::Absolute(14.into())).wrapping(text::Wrapping::None);
         let name = column![
             text(name).font(MEDIUM).color(colors().body).line_height(LINE).wrapping(text::Wrapping::None),
@@ -672,7 +733,13 @@ impl App {
             },
         ];
         let is_me = nick.eq_ignore_ascii_case(&session.model.nick);
-        let entry = button(row![avatar(nick, 32.0), container(name).width(Fill).clip(true)].spacing(8).align_y(Center))
+        let mut face = stack![avatar(nick, 32.0, session.face(nick))];
+        if session.model.away(nick).is_some() {
+            let dot = container(bar(10, 10, colors().warning, border::radius(5))).padding(2).style(|_| container::background(colors().side).border(border::rounded(7)));
+            face = face.push(container(dot).align_right(32).align_bottom(32));
+        }
+        let role = role.map(|role| icon(ROLES[role].3, 16.0, ROLES[role].4));
+        let entry = button(row![face, container(name).width(Fill).clip(true), role].spacing(8).align_y(Center))
             .width(Fill)
             .padding([4, 8])
             .style(flat(None, 6.0))
@@ -692,7 +759,7 @@ impl App {
         let write = row![icon(MESSAGE, 14.0, Color::WHITE), text(label).size(12).font(MEDIUM).color(Color::WHITE)].spacing(6).align_y(Center);
         let write = button(write).height(32).padding([8, 12]).style(filled(INDIGO_DARK, Color::WHITE)).on_press(Message::Open(self.active, nick.into()));
         let member = model.buffers[&model.active].members.get(&nick.to_lowercase());
-        let role = member.and_then(|(prefixes, _)| ROLES[..ROLE_NAMES.len()].iter().position(|role| prefixes.starts_with(role.0)));
+        let role = member.and_then(|(prefixes, _)| role_of(prefixes));
         let role = role.map(|role| {
             let (_, _, _, image, color) = ROLES[role];
             row![icon(image, 16.0, color), text(ROLE_NAMES[role].get()).size(12).font(MEDIUM).color(color)].spacing(6).align_y(Center)
@@ -710,12 +777,14 @@ impl App {
         if name != nick {
             facts.push(fact("RealName:", name.into(), Font::DEFAULT, colors().body));
         }
+        let version = session.luna.peers.get(&nick.to_lowercase()).map(|peer| format!("Luna {}", peer.version));
+        facts.extend(version.map(|version| fact(t("Client:", "Klient:"), version, Font::DEFAULT, colors().link)));
         facts.extend(address.map(|address| fact("Host:", address.into(), Font::MONOSPACE, colors().body)));
         let extra = |value: Option<&str>| value.map_or(0, |value| value.chars().count().saturating_sub(1) / COLUMNS);
         let lines = facts.len() + extra(away.as_deref()) + extra(address);
 
         let content = column![
-            row![avatar(nick, 56.0), space().width(Fill), write].align_y(Center),
+            row![avatar(nick, 56.0, session.face(nick)), space().width(Fill), write].align_y(Center),
             column![
                 row![container(text(name).size(16).font(SEMIBOLD).color(colors().title).wrapping(text::Wrapping::None)).width(Fill).clip(true)].push(role).spacing(8).align_y(Center),
                 text(format!("@{nick}")).size(12).font(Font::MONOSPACE).color(colors().muted).wrapping(text::Wrapping::Glyph),
@@ -739,7 +808,7 @@ impl App {
         let height = 180.0 + lines as f32 * 21.0;
         let left = left.min(window.width - WIDTH - 8.0).max(8.0);
         let top = top.min(window.height - height - 8.0).max(8.0);
-        container(opaque(content)).padding(padding::left(left).top(top)).into()
+        container(motion::unfold(opaque(content), false)).padding(padding::left(left).top(top)).into()
     }
 }
 
@@ -993,21 +1062,9 @@ fn switch<'a>(label: &'a str, about: &'a str, value: bool, message: impl Fn(bool
 
 /// The switch of Windows 11.
 fn toggle<'a>(value: bool, message: impl Fn(bool) -> Message + 'a) -> Element<'a, Message> {
-    let toggle = toggler(value).size(21).on_toggle(message).style(|_, status| {
-        let (toggler::Status::Active { is_toggled } | toggler::Status::Hovered { is_toggled } | toggler::Status::Disabled { is_toggled }) = status;
-        toggler::Style {
-            background: if is_toggled { colors().accent } else { Color::TRANSPARENT }.into(),
-            background_border_width: 1.0,
-            background_border_color: if is_toggled { colors().accent } else { colors().outline },
-            foreground: if is_toggled { colors().on_accent } else { colors().outline }.into(),
-            foreground_border_width: 0.0,
-            foreground_border_color: Color::TRANSPARENT,
-            text_color: None,
-            border_radius: None,
-            padding_ratio: 0.2,
-        }
-    });
-    toggle.into()
+    let off = Paint { back: Color::TRANSPARENT, frame: colors().outline, knob: colors().outline };
+    let on = Paint { back: colors().accent, frame: colors().accent, knob: colors().on_accent };
+    motion::switch(value, off, on, message)
 }
 
 /// A setting with an icon, an explanation and a control below.
@@ -1131,10 +1188,13 @@ fn server_menu(session: &Session) -> Element<'_, Message> {
 
 /// Shows a large window that takes most of the height.
 fn sheet(content: Element<'_, Message>, can_close: bool) -> Element<'_, Message> {
-    let card = container(content).height(FillPortion(8)).max_width(896).style(|_| container::background(colors().dialog).border(border::rounded(8).width(1).color(colors().edge)));
-    let middle = column![space().height(FillPortion(1)), opaque(card), space().height(FillPortion(1))].align_x(Center);
-    let backdrop = mouse_area(container(middle).center_x(Fill).height(Fill).padding([0, 16]).style(|_| container::background(Color::BLACK.scale_alpha(0.6))));
-    opaque(if can_close { backdrop.on_press(Message::Cancel) } else { backdrop })
+    let card = container(content).height(Fill).max_width(896).style(|_| container::background(colors().dialog).border(border::rounded(8).width(1).color(colors().edge)));
+    let appearing = Shown::default();
+    let shown = appearing.clone();
+    let card = container(motion::rise(opaque(card), appearing.clone(), colors().dialog, 8.0)).height(FillPortion(8));
+    let middle = column![space().height(FillPortion(1)), card, space().height(FillPortion(1))].align_x(Center);
+    let backdrop = mouse_area(container(middle).center_x(Fill).height(Fill).padding([0, 16]).style(move |_| container::background(Color::BLACK.scale_alpha(0.6 * shown.part()))));
+    motion::appear(opaque(if can_close { backdrop.on_press(Message::Cancel) } else { backdrop }), appearing)
 }
 
 /// Shows a window above the app. A click outside closes it when it can be closed.
@@ -1142,16 +1202,19 @@ fn dialog(content: Element<'_, Message>, can_close: bool) -> Element<'_, Message
     let card = container(content)
         .padding(24)
         .style(|_| container::background(colors().dialog).border(border::rounded(8).width(1).color(colors().line)));
+    let appearing = Shown::default();
+    let shown = appearing.clone();
+    let card = motion::rise(opaque(card), appearing.clone(), colors().dialog, 8.0);
     let mut backdrop = mouse_area(
-        container(scrollable(opaque(card)).direction(Direction::Vertical(Scrollbar::hidden())))
+        container(scrollable(card).direction(Direction::Vertical(Scrollbar::hidden())))
             .center(Fill)
             .padding(16)
-            .style(|_| container::background(Color::BLACK.scale_alpha(0.6))),
+            .style(move |_| container::background(Color::BLACK.scale_alpha(0.6 * shown.part()))),
     );
     if can_close {
         backdrop = backdrop.on_press(Message::Cancel);
     }
-    opaque(backdrop)
+    motion::appear(opaque(backdrop), appearing)
 }
 
 impl Offer {
@@ -1249,6 +1312,11 @@ impl Prompt {
     }
 }
 
+/// What reveals the message of an ignored person.
+pub fn hidden_key(line: &Line) -> String {
+    format!("{SPOILER}{}-{}", line.time, line.text)
+}
+
 /// Whether a message belongs under the header of the one before it.
 fn continues(previous: &Line, line: &Line) -> bool {
     let same_author = matches!((&previous.nick, &line.nick), (Some(a), Some(b)) if a.eq_ignore_ascii_case(b));
@@ -1280,6 +1348,7 @@ fn chat_text<'a>(spans: Vec<text::Span<'a, String, Font>>, color: Color) -> Elem
 
 /// What decides how messages look.
 struct Look<'a> {
+    session: &'a Session,
     client: &'a Client,
     me: &'a str,
     /// None when the previews are turned off.
@@ -1288,6 +1357,10 @@ struct Look<'a> {
     folds: bool,
     revealed: &'a HashSet<String>,
     can_reply: bool,
+    can_react: bool,
+    /// Those of this conversation.
+    bookmarks: Vec<&'a Bookmark>,
+    reactions: Option<&'a reactions::Chat>,
     /// The numbers of the message that was looked for and of the one being answered.
     found: Option<i64>,
     answered: Option<i64>,
@@ -1371,7 +1444,8 @@ fn message<'a>(line: &'a Line, number: i64, name: Option<&'a str>, continued: bo
     let media = look.media.into_iter();
     let previews: Vec<_> = media.flat_map(|media| writer.links.iter().filter_map(|link| preview(link, media, look.folds, look.client))).collect();
     let has_previews = !previews.is_empty();
-    let body = body.extend(previews);
+    let kinds = look.reactions.map_or(&[][..], |chat| chat.of(nick, line.hash));
+    let body = body.extend(previews).push((!kinds.is_empty()).then(|| chips(kinds, number, look)));
 
     let (content, padding) = if look.client.compact {
         let author = (!line.action).then(|| text(format!("<{name}>")).font(SEMIBOLD).color(nick_color(nick)).line_height(LINE).wrapping(text::Wrapping::None));
@@ -1386,7 +1460,7 @@ fn message<'a>(line: &'a Line, number: i64, name: Option<&'a str>, continued: bo
             let author = text(name).font(SEMIBOLD).color(colors().title).line_height(LINE);
             header = header.push(person(author, Person::Author(number), look.over));
         }
-        (row![person(avatar(nick, 40.0), Person::Avatar(number), look.over), column![header.push(time), body]], padding::horizontal(19).top(10).bottom(2))
+        (row![person(avatar(nick, 40.0, look.session.face(nick)), Person::Avatar(number), look.over), column![header.push(time), body]], padding::horizontal(19).top(10).bottom(2))
     };
     let is_found = look.found == Some(number);
     let mark = if is_found || look.answered == Some(number) { Some(INDIGO) } else { line.mention.then_some(AMBER) };
@@ -1411,7 +1485,40 @@ fn message<'a>(line: &'a Line, number: i64, name: Option<&'a str>, continued: bo
     let answer = button(icon(REPLY, 14.0, colors().body)).padding(3).style(flat(Some(colors().solid), 4.0));
     let answer = answer.on_press(Message::Compose(Compose::Reply(Some(number))));
     let answer = tooltip(answer, tip_box(t("Reply", "Odpowiedz")), tooltip::Position::Left);
-    hover(base, stack![above, container(answer).align_right(Fill).padding([1, 19])])
+    let forward = look.client.forward.then(|| {
+        let forward = button(icon(FORWARD, 14.0, colors().body)).padding(3).style(flat(Some(colors().solid), 4.0));
+        let forward = forward.on_press(Message::Feature(features::Do::Forward(number)));
+        tooltip(forward, tip_box(t("Forward to channel", "Przekaż na kanał")), tooltip::Position::Left)
+    });
+    let (image, color, label) = message_menu::bookmark_look(look.bookmarks.iter().any(|mark| mark.is(line)));
+    let mark = button(icon(image, 14.0, color)).padding(3).style(flat(Some(colors().solid), 4.0)).on_press(Message::Bookmark(number));
+    let mark = tooltip(mark, tip_box(label), tooltip::Position::Left);
+    let react = look.can_react.then(|| {
+        let react = button(icon(SMILE, 14.0, colors().body)).padding(3).style(flat(Some(colors().solid), 4.0));
+        let react = react.on_press(Message::Feature(crate::features::Do::Reactions(number)));
+        tooltip(react, tip_box(t("Add reaction", "Dodaj reakcję")), tooltip::Position::Left)
+    });
+    hover(base, stack![above, container(row![].push(react).push(mark).push(forward).push(answer).spacing(4)).align_right(Fill).padding([1, 19])])
+}
+
+/// The reactions below a message. Clicking one adds ours or takes it back.
+fn chips<'a>(kinds: &'a [reactions::Kind], number: i64, look: &Look<'a>) -> Element<'a, Message> {
+    let chips = kinds.iter().map(|(emoji, nicks)| {
+        let is_ours = reactions::has(nicks, look.me);
+        let (color, line) = if is_ours { (colors().link, INDIGO) } else { (colors().body, colors().line) };
+        let content = row![text(emoji).size(13), text(nicks.len()).size(12).color(color)].spacing(4).align_y(Center);
+        let chip = button(content).padding([2, 8]).style(move |_, status| {
+            let line = if status == motion::Status::Active || is_ours { line } else { colors().outline };
+            motion::Style {
+                background: Some(if is_ours { INDIGO.scale_alpha(0.15) } else { colors().card }.into()),
+                border: border::rounded(12).width(1).color(line),
+                ..motion::Style::default()
+            }
+        });
+        let chip = chip.on_press_maybe(look.can_react.then(|| Message::Feature(crate::features::Do::React(number, emoji.clone()))));
+        tooltip(chip, tip_box(nicks.join(", ")), tooltip::Position::Top).into()
+    });
+    container(row(chips).spacing(4).wrap()).padding(padding::top(4)).into()
 }
 
 /// Whether the settings allow to look what is behind this link.
@@ -1687,7 +1794,11 @@ fn icon<'a>(image: &'static [u8], size: f32, color: Color) -> Element<'a, Messag
     svg(Handle::from_memory(image)).width(size).height(size).style(move |_, _| svg::Style { color: Some(color) }).into()
 }
 
-fn avatar<'a>(name: &str, size: f32) -> Element<'a, Message> {
+/// The picture someone shared, or a coloured one.
+fn avatar<'a>(name: &str, size: f32, face: Option<&'a Picture>) -> Element<'a, Message> {
+    if let Some(face) = face {
+        return container(Show(face)).width(size).height(size).into();
+    }
     let color = avatar_color(name);
     container(icon(USER, size / 2.0, Color::WHITE))
         .center(size)
@@ -1755,68 +1866,68 @@ fn tip<'a>(content: impl Into<Element<'a, Message>>, label: &'a str) -> Element<
     tooltip(content, tip_box(label), tooltip::Position::Right).into()
 }
 
-fn tip_box(label: &str) -> Element<'_, Message> {
+fn tip_box<'a>(label: impl text::IntoFragment<'a>) -> Element<'a, Message> {
     container(text(label).size(12).font(SEMIBOLD).color(colors().title))
         .padding([6, 12])
         .style(|_| container::background(colors().menu).border(border::rounded(6).width(1).color(colors().line)))
         .into()
 }
 
-fn round_button<'a>(content: impl Into<Element<'a, Message>>, selected: bool, ring: bool) -> button::Button<'a, Message> {
+fn round_button<'a>(content: impl Into<Element<'a, Message>>, selected: bool, ring: bool) -> motion::Button<'a, Message> {
     button(container(content).center(Fill)).width(48).height(48).padding(0).style(move |_, status| {
-        let active = selected || matches!(status, button::Status::Hovered | button::Status::Pressed);
-        button::Style {
+        let active = selected || matches!(status, motion::Status::Hovered | motion::Status::Pressed);
+        motion::Style {
             background: Some(if active { colors().solid } else { colors().round }.into()),
             border: border::rounded(if active { 16 } else { 24 }).width(if ring { 2 } else { 0 }).color(INDIGO),
-            ..button::Style::default()
+            ..motion::Style::default()
         }
     })
 }
 
 /// A button without a frame that lights up under the pointer.
-fn flat(background: Option<Color>, radius: f32) -> impl Fn(&Theme, button::Status) -> button::Style {
+fn flat(background: Option<Color>, radius: f32) -> impl Fn(&Theme, motion::Status) -> motion::Style {
     move |_, status| {
-        let hovered = matches!(status, button::Status::Hovered | button::Status::Pressed);
-        button::Style {
+        let hovered = matches!(status, motion::Status::Hovered | motion::Status::Pressed);
+        motion::Style {
             background: background.or(hovered.then(|| colors().solid.scale_alpha(0.35))).map(Background::from),
             border: border::rounded(radius),
-            ..button::Style::default()
+            ..motion::Style::default()
         }
     }
 }
 
-fn filled(color: Color, label: Color) -> impl Fn(&Theme, button::Status) -> button::Style {
+fn filled(color: Color, label: Color) -> impl Fn(&Theme, motion::Status) -> motion::Style {
     move |_, status| {
-        let faded = !matches!(status, button::Status::Active);
-        button::Style {
+        let faded = !matches!(status, motion::Status::Active);
+        motion::Style {
             background: Some(if faded { color.scale_alpha(0.8) } else { color }.into()),
             text_color: label,
             border: border::rounded(4),
-            ..button::Style::default()
+            ..motion::Style::default()
         }
     }
 }
 
-fn primary(label: &str) -> button::Button<'_, Message> {
+fn primary(label: &str) -> motion::Button<'_, Message> {
     button(text(label).font(MEDIUM)).padding([9, 16]).style(filled(INDIGO, Color::WHITE))
 }
 
-fn secondary(label: &str) -> button::Button<'_, Message> {
+fn secondary(label: &str) -> motion::Button<'_, Message> {
     button(text(label).font(MEDIUM)).padding([9, 16]).style(filled(colors().line, colors().title))
 }
 
 /// A dark button with a frame.
-fn outlined(_: &Theme, status: button::Status) -> button::Style {
-    let hovered = matches!(status, button::Status::Hovered | button::Status::Pressed);
-    button::Style {
+fn outlined(_: &Theme, status: motion::Status) -> motion::Style {
+    let hovered = matches!(status, motion::Status::Hovered | motion::Status::Pressed);
+    motion::Style {
         background: Some(colors().input.into()),
         text_color: colors().strong,
         border: border::rounded(4).width(1).color(if hovered { colors().accent } else { colors().line }),
-        ..button::Style::default()
+        ..motion::Style::default()
     }
 }
 
-fn cancel<'a>() -> button::Button<'a, Message> {
+fn cancel<'a>() -> motion::Button<'a, Message> {
     secondary(t("Cancel", "Anuluj")).on_press(Message::Cancel)
 }
 
@@ -1924,7 +2035,7 @@ mod tests {
             mention: false,
             ignored: false,
             id: None,
-            reply: None,
+            hash: 0, reply: None,
         };
         assert!(continues(&line("23:00:00", Some("Al")), &line("23:04:59", Some("al"))));
         assert!(!continues(&line("23:00:00", Some("al")), &line("23:05:00", Some("al"))));

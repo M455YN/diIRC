@@ -10,6 +10,8 @@ export interface MessageBookmark {
   nick: string;
   content: string;
   timestamp: string;
+  /** ISO time the message was sent. Missing in older bookmarks. */
+  sentAt?: string;
   createdAt: number;
 }
 

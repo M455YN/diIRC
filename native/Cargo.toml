@@ -14,13 +14,18 @@ chrono = "0.4"
 dirs = "7"
 futures = "0.3"
 # Same IRC library and TLS setup as src-tauri.
-irc = { version = "1.1.0", default-features = false, features = ["ctcp", "tls-rust", "encoding"] }
+irc = { version = "1.1.0", default-features = false, features = ["tls-rust", "encoding"] }
 # Software rendering only: on the test machine 28 MB of RAM instead of 137 MB with "wgpu", and a 10x faster start.
 iced = { version = "0.14", default-features = false, features = ["advanced", "tokio", "tiny-skia", "svg", "image-without-codecs", "crisp", "x11", "wayland"] }
 # The formats seen in chats, for previews.
 image = { version = "0.25", default-features = false, features = ["bmp", "gif", "ico", "jpeg", "png", "webp"] }
 # Same as in src-tauri.
 reqwest = { version = "0.12", default-features = false, features = ["rustls-tls"] }
+# Runs extensions: an engine without files, network or anything else of its own.
+rquickjs = { version = "0.15", default-features = false, features = ["std"] }
+# Same as in src-tauri; for servers whose certificate the user approved.
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+sha2 = "0.10"
 # Checks the signature of updates, like the updater of the Tauri client.
 minisign-verify = "0.2"
 # System windows for choosing a file, as in src-tauri.
@@ -32,6 +37,8 @@ serde_json = "1"
 sys-locale = "0.3"
 # Already in the tree; looks up addresses and decodes images away from the window.
 tokio = { version = "1", features = ["net", "rt", "sync", "time"] }
+# Already in the tree through reqwest; `URL` for extensions.
+url = "2"
 
 [target."cfg(windows)".dependencies]
 # What the notification plugin of the Tauri client uses underneath.

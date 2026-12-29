@@ -8,9 +8,11 @@ use chrono::{DateTime, Local, NaiveTime, TimeDelta};
 use irc::proto::{CapSubCommand, ChannelMode, Command, Message, Mode, Prefix, Response};
 
 use crate::alerts::Alert;
+use crate::bookmarks::Bookmark;
 use crate::ignore::is_ignored;
 use crate::markdown::NEWLINE;
 use crate::history::{Entry, History, SYSTEM};
+use crate::reactions;
 use crate::reply::{self, Reply};
 use crate::servers::Names;
 use crate::view::t;
@@ -27,9 +29,19 @@ const TYPING: Duration = Duration::from_secs(6);
 const ECHO: Duration = Duration::from_secs(30);
 /// How long the answer about someone is good for.
 const CHECK: Duration = Duration::from_secs(60);
+/// How often the list of a channel can be asked for again, as in the Tauri client.
+const REFRESH: Duration = Duration::from_secs(3);
 /// How long to wait for the answer to a WHOIS, and how long the last one is shown again.
 pub const ANSWER: Duration = Duration::from_secs(8);
 const REPEAT: Duration = Duration::from_secs(5);
+
+/// How many lines around a bookmark are shown, and how many at the end of the history are shown without a gap.
+const AROUND: usize = 50;
+const JOINED: usize = 1000;
+/// Stands for the messages that were left out.
+const GAP: &str = "\u{e000}gap";
+/// More lines than any history has.
+const ALL: usize = usize::MAX / 4;
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Line {
@@ -47,15 +59,23 @@ pub struct Line {
     pub id: Option<String>,
     /// The message this one answers.
     pub reply: Option<Reply>,
+    /// By which reactions find it.
+    pub hash: u32,
 }
 
 impl Line {
+    /// Whether messages were left out here.
+    pub fn is_gap(&self) -> bool {
+        self.nick.is_none() && self.text == GAP
+    }
+
     fn new(entry: Entry) -> Self {
         // Older logs have the quote in the text.
-        let (text, quoted) = if entry.reply.is_none() { reply::unquote(&entry.text) } else { (entry.text.as_str(), None) };
-        let action = text.strip_prefix("\u{1}ACTION ").map(|text| text.trim_end_matches('\u{1}'));
-        let text = strip_irc_codes(action.unwrap_or(text)).replace(NEWLINE, "\n");
+        let (raw, quoted) = if entry.reply.is_none() { reply::unquote(&entry.text) } else { (entry.text.as_str(), None) };
+        let action = raw.strip_prefix("\u{1}ACTION ").map(|text| text.trim_end_matches('\u{1}'));
+        let text = strip_irc_codes(action.unwrap_or(raw)).replace(NEWLINE, "\n");
         Self {
+            hash: reactions::hash(raw),
             action: action.is_some(),
             mention: false,
             ignored: false,
@@ -79,6 +99,9 @@ pub struct Buffer {
     pub limit: usize,
     /// Lowercase nick -> (status prefixes, nick).
     pub members: BTreeMap<String, (String, String)>,
+    /// The new list, while it arrives after a refresh. It replaces the old one, so people who are gone disappear.
+    pub listing: Option<BTreeMap<String, (String, String)>>,
+    pub refreshed: Option<Instant>,
     /// None until the server tells.
     pub invite_only: Option<bool>,
     pub unread: usize,
@@ -92,6 +115,11 @@ pub struct Buffer {
 }
 
 impl Buffer {
+    /// The line with this number.
+    pub fn line(&self, number: i64) -> Option<&Line> {
+        self.lines.get(usize::try_from(number - self.first).ok()?)
+    }
+
     pub fn typing(&self) -> impl Iterator<Item = &str> {
         self.typing.iter().filter(|(_, since)| since.elapsed() < TYPING).map(|(nick, _)| nick.as_str())
     }
@@ -326,7 +354,7 @@ impl Model {
         line.ignored = author.is_some_and(|nick| self.ignores(nick));
     }
 
-    fn ignores(&self, nick: &str) -> bool {
+    pub fn ignores(&self, nick: &str) -> bool {
         is_ignored(&self.ignored, nick, self.addresses.get(&nick.to_lowercase()).map_or("", String::as_str))
     }
 
@@ -371,6 +399,16 @@ impl Model {
     /// Notes that a WHO for this channel or nick is being sent by the app itself.
     pub fn asks_about(&mut self, channel: &str) {
         self.asked.insert(channel.to_lowercase());
+    }
+
+    /// Prepares the open channel for a new list of its people. False when it was asked for a moment ago.
+    pub fn asks_names(&mut self) -> bool {
+        let Some(buffer) = self.buffers.get_mut(&self.active).filter(|buffer| is_channel(&buffer.name)) else { return false };
+        if buffer.refreshed.is_some_and(|last| last.elapsed() < REFRESH) {
+            return false;
+        }
+        (buffer.listing, buffer.refreshed) = (Some(BTreeMap::new()), Some(Instant::now()));
+        true
     }
 
     /// Whether what is known about someone may be out of date. True at most once a minute.
@@ -448,6 +486,8 @@ impl Model {
                     first: 0,
                     limit: PAGE,
                     members: BTreeMap::new(),
+                    listing: None,
+                    refreshed: None,
                     invite_only: None,
                     unread: 0,
                     mentioned: false,
@@ -477,8 +517,70 @@ impl Model {
         }
     }
 
+    /// Finds a bookmarked message in the open conversation, however old it is, and returns its number.
+    /// shortcut: the whole file is read on the UI thread; search it in a task when histories reach hundreds of megabytes.
+    pub fn reveal(&mut self, mark: &Bookmark) -> Option<i64> {
+        let find = |buffer: &Buffer| Some(buffer.first + buffer.lines.iter().position(|line| mark.is(line))? as i64);
+        let key = self.active.clone();
+        if let Some(number) = find(&self.buffers[&key]) {
+            return Some(number);
+        }
+        let entries = self.whole_history(&key)?;
+        let at = entries.iter().position(|entry| entry.time == mark.time && mark.is(&Line::new(entry.clone())))?;
+        self.show_part(&key, entries, at.saturating_sub(AROUND), at + AROUND);
+        find(&self.buffers[&key])
+    }
+
+    fn whole_history(&mut self, key: &str) -> Option<Vec<Entry>> {
+        let entries = self.history.load(key, ALL);
+        entries.map_err(|error| self.history_error = Some(format!("{}: {error}", t("History not loaded", "Nie wczytano historii")))).ok()
+    }
+
+    /// Shows a part of the history above the newest lines, with a gap when it is far away from them.
+    fn show_part(&mut self, key: &str, mut entries: Vec<Entry>, from: usize, to: usize) {
+        let is_joined = entries.len() - from <= JOINED;
+        if !is_joined {
+            entries.truncate(to);
+        }
+        entries.drain(..from);
+        fill_replies(&mut entries);
+        let mut lines: VecDeque<Line> = entries.into_iter().map(|entry| self.line(entry)).collect();
+        let buffer = self.buffer(key);
+        // An older part goes, so the lines stay in order.
+        if let Some(gap) = buffer.lines.iter().position(Line::is_gap) {
+            buffer.lines.drain(..=gap);
+            buffer.first += gap as i64 + 1;
+        }
+        if is_joined {
+            buffer.first += buffer.lines.len() as i64 - lines.len() as i64;
+        } else {
+            lines.push_back(Line::new(Entry { sender: SYSTEM.into(), text: GAP.into(), ..Entry::default() }));
+            buffer.first -= lines.len() as i64;
+            lines.append(&mut buffer.lines);
+        }
+        // With room left the beginning of the conversation is shown instead of a button for older messages.
+        buffer.limit = lines.len() + usize::from(from == 0);
+        buffer.lines = lines;
+    }
+
     pub fn show_older(&mut self) {
         let key = self.active.clone();
+        let buffer = self.buffer(&key);
+        // New messages can push out everything above the gap.
+        if buffer.lines.front().is_some_and(Line::is_gap) {
+            buffer.lines.pop_front();
+            buffer.first += 1;
+        }
+        let buffer = &self.buffers[&key];
+        if let Some(gap) = buffer.lines.iter().position(Line::is_gap) {
+            let (first, last) = (buffer.lines[0].clone(), buffer.lines[gap - 1].clone());
+            let Some(entries) = self.whole_history(&key) else { return };
+            let find = |line: &Line| entries.iter().position(|entry| entry.time == line.time && Line::new(entry.clone()).text == line.text);
+            if let (Some(from), Some(to)) = (find(&first), find(&last)) {
+                self.show_part(&key, entries, from.saturating_sub(PAGE), to + 1);
+            }
+            return;
+        }
         let limit = self.buffers[&key].limit + PAGE;
         let lines = self.read_history(&key, limit);
         let buffer = self.buffer(&key);
@@ -709,7 +811,7 @@ impl Model {
                 if is_me && self.take_echo(target, text, &id) {
                     return;
                 }
-                // Other CTCP requests are not messages; the irc crate answers them.
+                // Other CTCP requests are not messages; `luna` takes them.
                 if !text.starts_with('\u{1}') || text.starts_with("\u{1}ACTION ") {
                     let Some(source) = source else { return self.push(buffer, time, None, text.clone()) };
                     let (text, quoted) = reply::unquote(text);
@@ -729,7 +831,9 @@ impl Model {
                     if !self.buffers.contains_key(&channel.to_lowercase()) {
                         self.open(&channel);
                     }
-                    self.buffer(&channel).members.clear();
+                    let buffer = self.buffer(&channel);
+                    buffer.members.clear();
+                    buffer.listing = None;
                     self.buffer(&channel).invite_only = None;
                 }
                 self.buffer(&channel).members.insert(from.to_lowercase(), (String::new(), from.clone()));
@@ -815,7 +919,14 @@ impl Model {
                     self.buffer(channel).topic = strip_irc_codes(topic);
                 }
             }
-            Command::Response(Response::RPL_ENDOFNAMES | Response::RPL_TOPICWHOTIME, _) => {}
+            Command::Response(Response::RPL_ENDOFNAMES, args) => {
+                if let Some(buffer) = args.get(1).and_then(|name| self.buffers.get_mut(&name.to_lowercase())) {
+                    if let Some(listing) = buffer.listing.take().filter(|listing| !listing.is_empty()) {
+                        buffer.members = listing;
+                    }
+                }
+            }
+            Command::Response(Response::RPL_TOPICWHOTIME, _) => {}
             Command::Response(Response::RPL_WHOREPLY, args) if args.len() > 7 => {
                 let real_name = args[7].split_once(' ').map_or("", |(_, name)| name.trim());
                 self.people.insert(args[5].to_lowercase(), (args[2].trim_start_matches('~').to_string(), strip_irc_codes(real_name)));
@@ -905,7 +1016,8 @@ impl Model {
 
     fn names(&mut self, args: &[String]) {
         let Some(at) = args.iter().position(|arg| is_channel(arg)) else { return };
-        let members = &mut self.buffer(&args[at]).members;
+        let buffer = self.buffer(&args[at]);
+        let members = buffer.listing.as_mut().unwrap_or(&mut buffer.members);
         for token in args[at + 1..].iter().flat_map(|arg| arg.split_whitespace()) {
             let nick = token.trim_start_matches(PREFIXES);
             let prefixes = token[..token.len() - nick.len()].to_string();
@@ -1377,6 +1489,21 @@ mod tests {
     }
 
     #[test]
+    fn a_refreshed_list_replaces_the_old_one_once_it_is_complete() {
+        let dir = Dir::new();
+        let mut model = model(&dir, &[":me!u@h JOIN #chan", ":srv 353 me = #chan :me @ala bob", ":srv 366 me #chan :End"]);
+        assert!(model.asks_names() && !model.asks_names(), "not twice in a row");
+        receive(&mut model, ":srv 353 me = #chan :me ala");
+        assert_eq!(model.buffers["#chan"].members.len(), 3, "the old list stays until the end");
+        receive(&mut model, ":srv 353 me = #chan :+ola");
+        receive(&mut model, ":srv 366 me #chan :End");
+        let members: Vec<_> = model.buffers["#chan"].members.values().map(|(prefix, nick)| format!("{prefix}{nick}")).collect();
+        assert_eq!((members.join(" "), model.buffers["#chan"].listing.is_none()), ("ala me +ola".into(), true));
+        model.open(SERVER);
+        assert!(!model.asks_names(), "only channels have a list");
+    }
+
+    #[test]
     fn the_card_of_a_person_knows_where_they_are_and_whether_they_are_away() {
         let dir = Dir::new();
         let mut model = model(&dir, &[":me!u@h JOIN #chan", ":srv 353 me = #chan :me @ala"]);
@@ -1478,6 +1605,47 @@ mod tests {
         assert_eq!(split_message("aaa bbb ccc", 7), ["aaa", "bbb ccc"]);
         assert_eq!(split_message("żółć", 3), ["ż", "ó", "ł", "ć"]);
         assert_eq!(split_message("short", 400), ["short"]);
+    }
+
+    #[test]
+    fn a_bookmark_finds_its_message_however_old_it_is() {
+        let dir = Dir::new();
+        let old = |n: i32| Entry { time: format!("2025-{:02}-{:02} {:02}:{:02}:00", n / 40320 + 1, n / 1440 % 28 + 1, n / 60 % 24, n % 60), sender: "bob".into(), text: format!("old {n}"), ..Entry::default() };
+        let mut history = dir.history();
+        for n in 0..3000 {
+            history.append("#chan", &old(n)).unwrap();
+        }
+        let mark = |n| Bookmark::new("s", "#chan", &Line::new(old(n))).unwrap();
+        let mut model = model(&dir, &JOINED);
+        let text = |model: &Model, number: i64| model.buffers["#chan"].line(number).unwrap().text.clone();
+        let gaps = |model: &Model| model.buffers["#chan"].lines.iter().filter(|line| line.is_gap()).count();
+        // Already loaded, then far away, near the beginning and close enough to load everything between.
+        for (n, gap) in [(2990, 0), (1000, 1), (10, 1), (1000, 1), (2200, 0), (0, 1)] {
+            let number = model.reveal(&mark(n)).unwrap();
+            assert_eq!((text(&model, number), gaps(&model)), (format!("old {n}"), gap), "{n}");
+            let lines = &model.buffers["#chan"].lines;
+            assert!(lines.iter().any(|line| line.text == "old 2999") && lines.len() < 1100, "{n}: {}", lines.len());
+            assert!(lines.iter().filter(|line| !line.is_gap()).is_sorted_by_key(|line| &line.time));
+        }
+        let lost = Bookmark { text: "gone".into(), ..mark(5) };
+        assert_eq!(model.reveal(&lost), None);
+
+        // Older messages load above the found one, which keeps its number.
+        let number = model.reveal(&mark(1000)).unwrap();
+        model.show_older();
+        assert_eq!((text(&model, number), gaps(&model)), ("old 1000".into(), 1));
+        assert_eq!(model.buffers["#chan"].lines[0].text, "old 650");
+
+        // New messages push out the part above the gap, and the gap itself does no harm then.
+        for n in 0..500 {
+            model.receive(format!(":bob!b@h PRIVMSG #chan :new {n}\r\n").parse().unwrap());
+            if model.buffers["#chan"].lines[0].is_gap() {
+                break;
+            }
+        }
+        assert!(model.buffers["#chan"].lines[0].is_gap());
+        model.show_older();
+        assert_eq!(gaps(&model), 0);
     }
 
     #[test]

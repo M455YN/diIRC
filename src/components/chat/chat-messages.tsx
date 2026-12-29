@@ -982,6 +982,7 @@ export const ChatMessages = ({
                   fileUrl={message.fileUrl || null}
                   deleted={message.deleted}
                   timestamp={formatMessageDate(message.createdAt, dateFormatPreset, customDateFormat)}
+                  sentAt={message.createdAt}
                   compactTime={format(new Date(message.createdAt), TIME_FORMAT)}
                   channelId={paramKey === "channelId" ? paramValue : undefined}
                   conversationId={paramKey === "conversationId" ? paramValue : undefined}

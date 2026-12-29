@@ -47,6 +47,8 @@ interface ChatItemProps {
     profile: Profile;
   };
   timestamp: string;
+  /** ISO time the message was sent. */
+  sentAt?: string;
   compactTime?: string;
   fileUrl: string | null;
   deleted: boolean;
@@ -73,6 +75,7 @@ const ChatItemInner = ({
   content,
   member,
   timestamp,
+  sentAt,
   compactTime,
   fileUrl,
   deleted,
@@ -188,6 +191,7 @@ const ChatItemInner = ({
       nick: displayName,
       content: content.slice(0, 300),
       timestamp,
+      sentAt,
       createdAt: Date.now(),
     });
   };

@@ -1,3 +1,4 @@
+import { useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { useTranslation } from "react-i18next";
 import { Trash2 } from "lucide-react";
@@ -9,8 +10,8 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 import { useModal } from "@/hooks/use-modal-store";
-import { useBookmarkStore } from "@/hooks/use-bookmark-store";
-import { focusChatMessage } from "@/hooks/use-reply-store";
+import { useBookmarkStore, type MessageBookmark } from "@/hooks/use-bookmark-store";
+import { jumpToBookmark } from "@/lib/bookmark-jump";
 
 export const BookmarksModal = () => {
   const { t } = useTranslation();
@@ -20,20 +21,33 @@ export const BookmarksModal = () => {
   const bookmarks = useBookmarkStore((state) => state.bookmarks);
   const remove = useBookmarkStore((state) => state.remove);
 
-  const jump = (path: string, messageId: string) => {
+  const [missing, setMissing] = useState(false);
+
+  const close = () => {
+    setMissing(false);
     onClose();
-    navigate(path);
-    // shortcut: fixed 300ms wait for the chat to mount before scrolling, replace with a ready event.
-    setTimeout(() => focusChatMessage(messageId), 300);
+  };
+
+  const jump = async (bookmark: MessageBookmark) => {
+    setMissing(false);
+    navigate(bookmark.path);
+    const found = await jumpToBookmark(bookmark).catch((error) => {
+      console.error("Failed to jump to a bookmark:", error);
+      return false;
+    });
+    if (found) close();
+    else setMissing(true);
   };
 
   return (
-    <Dialog open={isModalOpen} onOpenChange={(open) => !open && onClose()}>
+    <Dialog open={isModalOpen} onOpenChange={(open) => !open && close()}>
       <DialogContent className="sm:max-w-lg bg-white dark:bg-[#313338] text-zinc-900 dark:text-zinc-100 border border-zinc-200 dark:border-zinc-800">
         <DialogHeader>
           <DialogTitle className="text-zinc-900 dark:text-zinc-100">{t("chat.header.bookmarks")}</DialogTitle>
           <DialogDescription className="text-zinc-500 dark:text-zinc-400">{t("chat.bookmarks.desc")}</DialogDescription>
         </DialogHeader>
+
+        {missing && <p role="alert" className="text-sm text-rose-500">{t("chat.bookmarks.missing")}</p>}
 
         {bookmarks.length === 0 ? (
           <div className="py-8 text-center text-sm text-zinc-500 dark:text-zinc-400">
@@ -48,7 +62,7 @@ export const BookmarksModal = () => {
               >
                 <button
                   type="button"
-                  onClick={() => jump(bookmark.path, bookmark.messageId)}
+                  onClick={() => void jump(bookmark)}
                   className="min-w-0 flex-1 text-left"
                 >
                   <div className="flex items-baseline gap-x-2 text-xs text-zinc-500 dark:text-zinc-400">

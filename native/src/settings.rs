@@ -271,7 +271,9 @@ impl App {
         let root = self.dir.parent().map(PathBuf::from).unwrap_or_default();
         let new = Self::load(root);
         // Connections are told apart by this number.
-        *self = Self { attempts: self.attempts, focused: self.focused, width: self.width, ..new };
+        // Extensions keep running; they are removed one by one.
+        let extensions = std::mem::replace(&mut self.extensions, crate::extensions::Extensions::load(&self.dir));
+        *self = Self { extensions, attempts: self.attempts, focused: self.focused, width: self.width, ..new };
         Task::none()
     }
 
