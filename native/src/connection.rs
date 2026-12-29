@@ -1,6 +1,13 @@
+use std::time::Duration;
+
 use futures::{channel::mpsc, SinkExt, Stream, StreamExt};
-use irc::client::prelude::{Capability, Client, Config};
+use irc::client::prelude::{Capability, Client, Command, Config, Response};
 use irc::client::Sender;
+
+/// The longest `/wait` before the channels are joined.
+const MAX_WAIT: f32 = 30.0;
+/// Between two startup commands, so the server does not take them for a flood.
+const PAUSE: Duration = Duration::from_millis(400);
 
 #[derive(Debug, Clone, Hash)]
 pub struct Settings {
@@ -11,7 +18,12 @@ pub struct Settings {
     pub port: u16,
     pub tls: bool,
     pub nick: String,
+    pub other_nicks: Vec<String>,
     pub password: String,
+    pub username: String,
+    pub real_name: String,
+    /// Commands run before the channels are joined, one per line.
+    pub startup: String,
     pub channels: Vec<String>,
 }
 
@@ -44,28 +56,119 @@ pub fn connect(settings: &Settings) -> impl Stream<Item = Update> + use<> {
 }
 
 async fn run(settings: Settings, output: &mut mpsc::Sender<Event>) -> irc::error::Result<()> {
+    let some = |text: String| Some(text).filter(|text| !text.is_empty());
     let mut client = Client::from_config(Config {
-        alt_nicks: vec![format!("{}_", settings.nick)],
+        alt_nicks: settings.other_nicks.into_iter().chain([format!("{}_", settings.nick)]).collect(),
         nickname: Some(settings.nick),
-        password: Some(settings.password).filter(|p| !p.is_empty()),
+        password: some(settings.password),
+        username: some(settings.username),
+        realname: some(settings.real_name),
         server: Some(settings.host),
         port: Some(settings.port),
         use_tls: Some(settings.tls),
-        channels: settings.channels,
         ping_time: Some(15),
         ping_timeout: Some(30),
         ..Config::default()
     })
     .await?;
     client.send_cap_req(&[Capability::ServerTime])?;
+    // Asked for separately, because a server refuses all of a request or nothing.
+    client.send_cap_req(&[Capability::ExtendedJoin])?;
     client.identify()?;
     let _ = output.send(Event::Ready(client.sender())).await;
 
     let mut stream = client.stream()?;
+    let mut channels = Some(settings.channels);
     while let Some(message) = stream.next().await {
-        if output.send(Event::Received(Box::new(message?))).await.is_err() {
+        let message = message?;
+        if let Some(channels) = channels.take_if(|_| matches!(message.command, Command::Response(Response::RPL_WELCOME, _))) {
+            // On its own, so that waiting does not hold up what the server sends.
+            tokio::spawn(start(client.sender(), settings.startup.clone(), channels));
+        }
+        if output.send(Event::Received(Box::new(message))).await.is_err() {
             break;
         }
     }
     Ok(())
+}
+
+/// Runs the startup commands and then joins the channels. When the connection is lost, sending fails and this ends.
+async fn start(sender: Sender, startup: String, channels: Vec<String>) {
+    for step in startup.lines().filter_map(startup_step) {
+        match step {
+            Step::Wait(time) => tokio::time::sleep(time).await,
+            Step::Send(command) => {
+                if sender.send(command).is_err() {
+                    return;
+                }
+                tokio::time::sleep(PAUSE).await;
+            }
+        }
+    }
+    for channel in channels {
+        let _ = sender.send_join(channel);
+    }
+}
+
+#[derive(Debug, PartialEq)]
+enum Step {
+    Wait(Duration),
+    Send(Command),
+}
+
+/// Reads `/msg NickServ IDENTIFY x`, `/wait 2`, `/mode me +x` or a raw line. Empty lines and `;` comments are skipped.
+/// The same rules as `parse_startup_line` in `src-tauri/src/lib.rs`.
+fn startup_step(line: &str) -> Option<Step> {
+    let line = line.trim().trim_start_matches('/').trim();
+    if line.is_empty() || line.starts_with(';') {
+        return None;
+    }
+    let (command, rest) = line.split_once(char::is_whitespace).unwrap_or((line, ""));
+    let rest = rest.trim();
+    let service = |name: &str| Some(Step::Send(Command::PRIVMSG(name.into(), rest.into())));
+    match command.to_lowercase().as_str() {
+        "wait" | "sleep" => rest.parse::<f32>().ok().filter(|time| time.is_finite()).map(|time| Step::Wait(Duration::from_secs_f32(time.clamp(0.0, MAX_WAIT)))),
+        "ns" | "nickserv" => service("NickServ"),
+        "cs" | "chanserv" => service("ChanServ"),
+        "hs" | "hostserv" => service("HostServ"),
+        "bs" | "botserv" => service("BotServ"),
+        "ms" | "memoserv" => service("MemoServ"),
+        name @ ("msg" | "privmsg" | "notice") => {
+            let (target, text) = rest.split_once(char::is_whitespace)?;
+            let command = if name == "notice" { Command::NOTICE } else { Command::PRIVMSG };
+            Some(Step::Send(command(target.into(), text.trim().into())))
+        }
+        "raw" | "quote" => raw(rest),
+        _ => raw(line),
+    }
+}
+
+fn raw(line: &str) -> Option<Step> {
+    let (head, last) = line.split_once(" :").map_or((line, None), |(head, last)| (head, Some(last)));
+    let mut words = head.split_whitespace();
+    let command = words.next()?.to_uppercase();
+    Some(Step::Send(Command::Raw(command, words.chain(last).map(String::from).collect())))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn startup_commands_are_read_like_in_the_tauri_client() {
+        let sent = |line: &str| match startup_step(line) {
+            Some(Step::Send(command)) => String::from(&command),
+            other => format!("{other:?}"),
+        };
+        assert_eq!(sent("/msg NickServ IDENTIFY  a b"), "PRIVMSG NickServ :IDENTIFY  a b");
+        assert_eq!(sent("/ns identify x"), "PRIVMSG NickServ :identify x");
+        assert_eq!(sent("notice #a hi"), "NOTICE #a hi");
+        assert_eq!(sent("/mode me +x"), "MODE me +x");
+        assert_eq!(sent("/quote AWAY :gone fishing"), "AWAY :gone fishing");
+        assert_eq!(startup_step("/wait 2.5"), Some(Step::Wait(Duration::from_millis(2500))));
+        assert_eq!(startup_step("/wait 999"), Some(Step::Wait(Duration::from_secs(30))));
+        for skipped in ["", "  ", "; note", "/wait", "/wait nan", "/msg onlytarget", "/quote"] {
+            assert_eq!(startup_step(skipped), None, "{skipped}");
+        }
+    }
 }

@@ -10,6 +10,8 @@ import { openExternalUrl, openLink, getFilenameFromUrl } from "@/lib/system-util
 import { SmartImage } from "@/components/chat/smart-image";
 import { LazyYouTubeEmbed } from "@/components/chat/youtube-embed";
 import { LazyVideoEmbed } from "@/components/chat/lazy-video-embed";
+import { TweetEmbed } from "@/components/chat/tweet-embed";
+import { tweetId } from "@/lib/tweet";
 
 interface LinkPreviewProps {
   url: string;
@@ -94,12 +96,13 @@ export const LinkPreview: React.FC<LinkPreviewProps> = ({ url, onContentSizeChan
   };
 
   const youtubeId = getYouTubeId(url);
+  const tweet = tweetId(url);
   const isDirectImage = isImage(url);
   const isDirectVideo = isVideo(url);
 
   // Perform async probe for extensionless image & video URLs
   useEffect(() => {
-    if (isDirectImage || isDirectVideo || youtubeId) {
+    if (isDirectImage || isDirectVideo || youtubeId || tweet) {
       return;
     }
     let isMounted = true;
@@ -112,11 +115,11 @@ export const LinkPreview: React.FC<LinkPreviewProps> = ({ url, onContentSizeChan
     return () => {
       isMounted = false;
     };
-  }, [url, isDirectImage, isDirectVideo, youtubeId]);
+  }, [url, isDirectImage, isDirectVideo, youtubeId, tweet]);
 
   useEffect(() => {
     // Skip external API fetch if link is direct image, video, or YouTube
-    if (isDirectImage || isDirectVideo || youtubeId) {
+    if (isDirectImage || isDirectVideo || youtubeId || tweet) {
       setLoading(false);
       return;
     }
@@ -190,7 +193,7 @@ export const LinkPreview: React.FC<LinkPreviewProps> = ({ url, onContentSizeChan
       isMounted = false;
       controller.abort();
     };
-  }, [url, linkPreviewApiUrl, isDirectImage, isDirectVideo, youtubeId]);
+  }, [url, linkPreviewApiUrl, isDirectImage, isDirectVideo, youtubeId, tweet]);
 
   // A) Render Direct Image Preview
   if (isDirectImage) {
@@ -267,6 +270,10 @@ export const LinkPreview: React.FC<LinkPreviewProps> = ({ url, onContentSizeChan
   // Replaces eager iframe which caused scroll jank with many embeds. See youtube-embed.tsx
   if (youtubeId) {
     return <LazyYouTubeEmbed youtubeId={youtubeId} onContentSizeChange={onContentSizeChange} />;
+  }
+
+  if (tweet && enableWebPagePreviews) {
+    return <TweetEmbed key={tweet} id={tweet} url={url} onContentSizeChange={onContentSizeChange} />;
   }
 
   // D) Render Skeleton Loader for Web Page Preview

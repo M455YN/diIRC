@@ -1,5 +1,10 @@
 //! The interface. Sizes, colours and texts follow the React client (`src/components`, `src/locales`).
 
+mod composer;
+mod form;
+mod markdown;
+
+use std::collections::HashSet;
 use std::sync::LazyLock;
 use std::time::Instant;
 
@@ -8,16 +13,25 @@ use iced::font::{Style, Weight};
 use iced::widget::scrollable::{Direction, Rail, Scrollbar, Scroller};
 use iced::widget::svg::Handle;
 use iced::widget::{
-    button, checkbox, column, container, hover, mouse_area, opaque, pick_list, rich_text, row, scrollable, space, stack, svg,
-    text, text_input, tooltip,
+    button, checkbox, column, container, hover, mouse_area, opaque, pick_list, rich_text, row, scrollable, sensor, space, stack, svg,
+    text, text_input, toggler, tooltip,
 };
-use iced::{border, color, padding, Background, Border, Center, Color, Element, Fill, FillPortion, Font, Length, Settings, Theme};
+use iced::overlay::menu;
+use iced::{border, color, mouse, padding, Background, Border, Center, Color, Element, Fill, FillPortion, Font, Length, Settings, Shadow, Theme};
 
+use crate::alerts::{Alert, Channels, Rules, Scope, Tone};
 use crate::chat_text::ChatText;
+use crate::composer::Compose;
 use crate::link::{self, split_links};
-use crate::model::{is_channel, split_mentions, Buffer, Line, SERVER};
+use crate::media::{self, file_name, Content, Kind, Media, Page, Picture, State, Tweet, AVATAR, VIDEO};
+use crate::model::{is_channel, Buffer, Line, SERVER};
+use crate::picture::Show;
 use crate::repaint::{as_log, as_one_area};
-use crate::{App, Field, Form, Link, Message, Panel, Prompt, Session, INPUT_ID, LINES_ID, MAX_MESSAGE_BYTES, PROMPT_ID};
+use crate::servers::{Client, Host, Motd, Names, Uploads};
+use crate::update;
+use crate::{App, Link, Message, Offer, Panel, Prompt, Rule, Session, Viewer, LINES_ID, PROMPT_ID};
+
+pub use markdown::SPOILER;
 
 const RAIL: Color = color!(0x1e1f22);
 const SIDE: Color = color!(0x2b2d31);
@@ -25,8 +39,10 @@ const CHAT: Color = color!(0x313338);
 const MENU: Color = color!(0x111214);
 // Tailwind colours the React client uses.
 const EDGE: Color = color!(0x262626);
+const BORDER: Color = color!(0x27272a);
 const ROUND: Color = color!(0x404040);
 const ZINC_100: Color = color!(0xf4f4f5);
+const ZINC_200: Color = color!(0xe4e4e7);
 const ZINC_300: Color = color!(0xd4d4d8);
 const ZINC_400: Color = color!(0xa1a1aa);
 const ZINC_500: Color = color!(0x71717a);
@@ -36,6 +52,7 @@ const EMERALD_400: Color = color!(0x34d399);
 const EMERALD: Color = color!(0x10b981);
 const INDIGO_400: Color = color!(0x818cf8);
 const INDIGO: Color = color!(0x6366f1);
+const RED_400: Color = color!(0xfb7185);
 const ROSE: Color = color!(0xf43f5e);
 const AMBER: Color = color!(0xf59e0b);
 const AMBER_200: Color = color!(0xfde68a);
@@ -59,24 +76,61 @@ macro_rules! icons {
     };
 }
 icons! {
+    AT = "at-sign";
+    BELL = "bell";
+    BOLD_ICON = "bold";
+    BELL_OFF = "bell-off";
     CHEVRON_DOWN = "chevron-down";
     CHEVRON_RIGHT = "chevron-right";
+    CLOCK = "clock";
+    CODE = "code";
+    CODE_BLOCK = "square-code";
+    COMMAND = "command";
+    COPY = "copy";
+    DOWNLOAD = "download";
+    EXTERNAL = "external-link";
+    EYE_OFF = "eye-off";
+    FILE = "file";
+    FILE_JSON = "file-json";
+    GLOBE = "globe";
     HASH = "hash";
+    HEADING = "heading";
+    HEART = "heart";
+    IMAGE = "image";
+    IMAGE_PLUS = "image-plus";
+    ITALIC_ICON = "italic";
     KEY = "key-square";
     KING = "chess-king";
     KNIGHT = "chess-knight";
+    LIST = "list";
+    LIST_NUMBERS = "list-ordered";
+    MESSAGE = "message-square";
     MIC = "mic";
+    MONITOR = "monitor";
+    MORE = "more-horizontal";
+    REPLIES = "message-circle";
     PANEL = "panel-left";
+    PAPERCLIP = "paperclip";
+    PLAY_SOLID = "play-solid";
     PLUS = "plus";
     QUEEN = "chess-queen";
+    QUOTE = "quote";
     RADIO = "radio";
     SCROLL = "scroll-text";
     SERVERS = "server";
     SETTINGS = "settings";
+    SMILE = "smile";
+    SPARKLES = "sparkles";
+    STRIKE = "strikethrough";
+    TRASH = "trash";
+    UNDERLINE = "underline";
     UNPLUG = "unplug";
     USER = "user";
     USERS = "users";
+    VOLUME = "volume-2";
     X = "x";
+    X_LOGO = "x-logo";
+    ZAP = "zap";
 }
 
 /// Channel roles from the highest: status prefix, title, icon and its colour. The last one has no role.
@@ -134,15 +188,30 @@ impl App {
         let mut layers = stack![content.width(Fill).height(Fill)];
         if let (true, Some(session)) = (self.menu, session) {
             let left = if shown(Panel::Servers) { 80.0 } else { 8.0 };
-            let menu = container(opaque(menu(session))).padding(padding::left(left).top(52));
+            let menu = container(opaque(server_menu(session))).padding(padding::left(left).top(52));
             layers = layers.push(mouse_area(space().width(Fill).height(Fill)).on_press(Message::Menu)).push(menu);
         }
         if let Some(form) = &self.form {
-            layers = layers.push(dialog(form.view(session.is_some()), session.is_some()));
+            layers = layers.push(sheet(form.view(self), session.is_some()));
+            if form.closing {
+                layers = layers.push(dialog(form.unsaved(), true));
+            }
+        } else if let (true, Some(session)) = (self.removing, session) {
+            layers = layers.push(dialog(removal(session), true));
+        } else if self.settings {
+            layers = layers.push(dialog(self.client_settings(), true));
         } else if let Some(prompt) = &self.prompt {
             layers = layers.push(dialog(prompt.view(), true));
         } else if let Some(link) = &self.link {
             layers = layers.push(dialog(link.view(), true));
+        } else if let Some(scope) = &self.scope {
+            layers = layers.push(dialog(self.alert_settings(scope), true));
+        } else if let Some(viewer) = &self.viewer {
+            layers = layers.push(viewer.view());
+        } else if let Some(session) = session.filter(|session| session.motd_due) {
+            layers = layers.push(dialog(self.motd(session), true));
+        } else if let Some(offer) = &self.offer {
+            layers = layers.push(dialog(offer.view(), !offer.installing));
         }
         layers.into()
     }
@@ -161,14 +230,18 @@ impl App {
             let unread: usize = session.model.buffers.values().map(|buffer| buffer.unread).sum();
             let mentioned = session.model.buffers.values().any(|buffer| buffer.mentioned);
             let online = session.sender.is_some();
-            let host = session.server.host.as_str();
-            let initials: String = host.trim_start_matches("irc.").chars().take(2).flat_map(char::to_uppercase).collect();
+            let name = session.server.title();
+            let initials: String = name.trim_start_matches("irc.").chars().take(2).flat_map(char::to_uppercase).collect();
             let initials = text(initials).size(16).font(SEMIBOLD).color(if online { ZINC_100 } else { ZINC_500 });
             let mark = if selected { 36.0 } else if unread > 0 { 10.0 } else { 0.0 };
+            let image = match &session.logo {
+                Some([round, square]) => button(Show(if selected { square } else { round })).padding(0).style(flat(Some(Color::TRANSPARENT), 0.0)),
+                None => round_button(initials, selected, unread > 0),
+            };
             let entry = row![
                 bar(4, mark, ZINC_100, border::right(4)),
                 space().width(8),
-                tip(round_button(initials, selected, unread > 0).on_press(Message::Select(index)), host),
+                tip(image.on_press(Message::Select(index)), name),
             ]
             .align_y(Center);
             let mut cell = stack![container(entry).padding(padding::top(4))].width(72).height(52);
@@ -182,12 +255,12 @@ impl App {
             servers = servers.push(cell);
         }
 
-        let settings = (!self.sessions.is_empty()).then_some(Message::EditServer);
         let rail = column![
             add,
             bar(40, 2, ZINC_700, border::radius(1)),
             scrollable(servers).direction(Direction::Vertical(Scrollbar::hidden())).height(Fill),
-            round(SETTINGS, t("Server settings", "Ustawienia serwera"), settings),
+            round(BELL, t("Notifications", "Powiadomienia"), Some(Message::Alerts(Scope::All))),
+            round(SETTINGS, t("Settings", "Ustawienia"), Some(Message::Settings)),
         ]
         .spacing(16)
         .align_x(Center);
@@ -197,7 +270,7 @@ impl App {
     /// Channels and private conversations of the open server.
     fn sidebar<'a>(&'a self, session: &'a Session) -> Element<'a, Message> {
         let title = row![
-            container(text(&session.server.host).size(16).font(SEMIBOLD).color(ZINC_100).wrapping(text::Wrapping::None)).width(Fill).clip(true),
+            container(text(session.server.title()).size(16).font(SEMIBOLD).color(ZINC_100).wrapping(text::Wrapping::None)).width(Fill).clip(true),
             icon(CHEVRON_DOWN, 20.0, ZINC_100),
         ]
         .height(Fill)
@@ -272,19 +345,25 @@ impl App {
     fn conversation<'a>(&'a self, key: &'a str, buffer: &'a Buffer, selected: bool) -> Element<'a, Message> {
         let channel = is_channel(key);
         let unread = buffer.unread > 0;
+        let muted = channel && self.is_muted(key);
         let accent = if buffer.mentioned || !channel { ROSE } else { INDIGO };
         let image = if channel {
-            icon(HASH, 20.0, if selected { ZINC_300 } else if unread { INDIGO_400 } else { ZINC_400 })
+            icon(HASH, 20.0, if selected { ZINC_300 } else if unread { INDIGO_400 } else if muted { ZINC_500 } else { ZINC_400 })
         } else {
             avatar(&buffer.name, 28.0)
         };
-        let name = text(title(&buffer.name))
+        let crossed = muted && !selected && !unread;
+        let span = text::Span::<(), Font>::new(title(&buffer.name)).strikethrough(crossed);
+        let name = rich_text([span])
             .font(if unread { BOLD } else { SEMIBOLD })
-            .color(if selected || unread { ZINC_100 } else { ZINC_400 })
+            .color(if selected || unread { ZINC_100 } else if muted { ZINC_500 } else { ZINC_400 })
             .wrapping(text::Wrapping::None);
         let mut content = row![image, container(name).width(Fill).clip(true)].spacing(8).align_y(Center);
         if unread {
             content = content.push(badge(buffer.unread, buffer.mentioned || !channel));
+        }
+        if muted {
+            content = content.push(icon(BELL_OFF, 16.0, ZINC_500));
         }
         let background = if selected { Some(ZINC_700) } else { unread.then(|| if channel { INDIGO } else { ROSE }.scale_alpha(0.15)) };
         let entry = button(content)
@@ -294,11 +373,16 @@ impl App {
             .on_press_with(move || Message::Open(self.active, key.into()));
         let mark = container(bar(6, if unread { 16 } else { 0 }, accent, border::right(6))).center_y(Fill);
         let label = if channel { t("Leave", "Opuść") } else { t("Close PM", "Zamknij PW") };
-        let leave = tip(
-            button(icon(X, 16.0, ZINC_300)).padding(2).style(flat(Some(ZINC_600), 4.0)).on_press_with(move || Message::Leave(key.into())),
-            label,
-        );
-        hover(stack![entry, mark], container(leave).align_right(Fill).center_y(Fill).padding(padding::right(8)))
+        let action = |image, message: fn(String) -> Message, label| {
+            tip(button(icon(image, 16.0, ZINC_300)).padding(2).style(flat(Some(ZINC_600), 4.0)).on_press_with(move || message(key.into())), label)
+        };
+        let mut actions = row![].spacing(4);
+        if channel {
+            let label = if muted { t("Unmute channel", "Włącz powiadomienia kanału") } else { t("Mute channel", "Wycisz kanał") };
+            actions = actions.push(action(if muted { BELL_OFF } else { BELL }, Message::Mute, label));
+        }
+        let actions = actions.push(action(X, Message::Leave, label));
+        hover(stack![entry, mark], container(actions).align_right(Fill).center_y(Fill).padding(padding::right(8)))
     }
 
     fn header<'a>(&'a self, session: &'a Session, buffer: &'a Buffer) -> Element<'a, Message> {
@@ -336,6 +420,12 @@ impl App {
             header = header.push(space().width(4)).push(bar(1, 16, ZINC_700, border::radius(0))).push(space().width(4));
         }
         header = header.push(container(topic).width(Fill).clip(true)).push(status(session));
+        if key != SERVER {
+            let bell = icon(if is_channel(key) && self.is_muted(key) { BELL_OFF } else { BELL }, 20.0, ZINC_400);
+            let scope = Scope::Chat(session.server.id.clone(), buffer.name.clone());
+            let bell = button(bell).padding(6).style(flat(None, 8.0)).on_press(Message::Alerts(scope));
+            header = header.push(tooltip(bell, tip_box(t("Notifications of this conversation", "Powiadomienia tej rozmowy")), tooltip::Position::Bottom));
+        }
         if session.connection.is_none() {
             header = header.push(primary(t("Connect", "Połącz")).padding([5, 12]).on_press(Message::Connect));
         }
@@ -364,6 +454,9 @@ impl App {
                 welcome(buffer)
             });
         }
+        let media = self.client.previews.then_some(&self.media);
+        let names = session.server.names.unwrap_or(self.client.names);
+        let folds = session.server.fold_images.unwrap_or(self.client.fold_images);
         let new_from = buffer.lines.len().checked_sub(buffer.fresh).filter(|_| buffer.fresh > 0);
         let mut previous: Option<&Line> = None;
         for (index, line) in buffer.lines.iter().enumerate() {
@@ -371,48 +464,38 @@ impl App {
             if is_new {
                 lines = lines.push(divider());
             }
-            lines = lines.push(message(line, !is_new && previous.is_some_and(|previous| continues(previous, line)), &session.model.nick));
+            let compact = !is_new && previous.is_some_and(|previous| continues(previous, line));
+            let name = line.nick.as_deref().map(|nick| session.model.display_name(nick, names));
+            lines = lines.push(message(line, name, compact, &session.model.nick, media, folds, &self.revealed));
             previous = Some(line);
         }
 
-        let hint = if session.sender.is_none() {
-            t("Disconnected from IRC server", "Rozłączono z serwerem IRC").to_string()
-        } else if key == SERVER {
-            t("Command, e.g. /join #channel", "Komenda, np. /join #kanał").to_string()
-        } else {
-            format!("{} {}", t("Message", "Wiadomość do"), buffer.name)
-        };
-        let input = text_input(&hint, &self.draft)
-            .id(INPUT_ID)
-            .on_input(Message::Draft)
-            .on_submit(Message::Send)
-            .padding([12, 12])
-            .style(|_, _| text_input::Style { background: Color::TRANSPARENT.into(), border: Border::default(), ..input_style(false) });
-        let counter = container(text(format!("{}/{MAX_MESSAGE_BYTES}", self.draft.len())).size(10).font(Font::MONOSPACE).color(ZINC_400))
-            .padding([2, 6])
-            .style(|_| container::background(color!(0x27272a, 0.8)).border(border::rounded(4)));
-        let input = container(row![input, counter, space().width(12)].align_y(Center))
-            .style(|_| container::background(ZINC_700.scale_alpha(0.75)).border(border::rounded(8)));
-        column![
-            scrollable(as_log(lines, buffer.first))
-                .id(LINES_ID)
-                .direction(Direction::Vertical(Scrollbar::new().width(12).scroller_width(8).spacing(0)))
-                .style(|_, status| scroll_style(status, Some(SIDE)))
-                .anchor_bottom()
-                .height(Fill)
-                .width(Fill),
-            container(input).padding(padding::all(16).bottom(24)),
-        ]
-        .width(Fill)
-        .into()
+        let lines = scrollable(as_log(lines, buffer.first))
+            .id(LINES_ID)
+            .direction(Direction::Vertical(Scrollbar::new().width(12).scroller_width(8).spacing(0)))
+            .style(|_, status| scroll_style(status, Some(SIDE)))
+            .anchor_bottom()
+            .height(Fill)
+            .width(Fill);
+        let mut above = stack![lines];
+        if let Some(popup) = &self.composer.popup {
+            let close = Message::Compose(Compose::Popup(None));
+            above = above.push(mouse_area(space().width(Fill).height(Fill)).on_press(close));
+            above = above.push(container(self.composer.popup(popup)).padding(padding::horizontal(16)).align_right(Fill).align_bottom(Fill));
+        }
+        column![above, self.message_field(session, buffer)].width(Fill).into()
     }
 
     fn users<'a>(&'a self, session: &'a Session, buffer: &'a Buffer) -> Element<'a, Message> {
+        let names = session.server.names.unwrap_or(self.client.names);
         // The map sorts by nick, so every group is sorted too.
         let mut groups: [Vec<&str>; ROLES.len()] = Default::default();
         for (prefixes, nick) in buffer.members.values() {
             let role = ROLES.iter().position(|role| prefixes.starts_with(role.0)).unwrap_or(ROLES.len() - 1);
             groups[role].push(nick);
+        }
+        if names != Names::Nick {
+            groups.iter_mut().for_each(|group| group.sort_by_cached_key(|nick| session.model.display_name(nick, names).to_lowercase()));
         }
         let mut list = column![container(caption(format!("{} — {}", t("Users", "Użytkownicy"), buffer.members.len()))).padding(padding::all(8).top(0))];
         let has_roles = groups[..ROLES.len() - 1].iter().any(|group| !group.is_empty());
@@ -435,7 +518,7 @@ impl App {
             hidden += nicks.len().saturating_sub(room);
             for nick in nicks.into_iter().take(room) {
                 room -= 1;
-                list = list.push(self.user(session, nick));
+                list = list.push(self.user(session, nick, session.model.display_name(nick, names)));
             }
         }
         if hidden > 0 {
@@ -450,9 +533,9 @@ impl App {
         .into()
     }
 
-    fn user<'a>(&'a self, session: &'a Session, nick: &'a str) -> Element<'a, Message> {
+    fn user<'a>(&'a self, session: &'a Session, nick: &'a str, name: &'a str) -> Element<'a, Message> {
         let name = column![
-            text(nick).font(MEDIUM).color(ZINC_300).line_height(LINE).wrapping(text::Wrapping::None),
+            text(name).font(MEDIUM).color(ZINC_300).line_height(LINE).wrapping(text::Wrapping::None),
             text("Online").size(11).color(EMERALD_400).line_height(text::LineHeight::Absolute(14.into())),
         ];
         let is_me = nick.eq_ignore_ascii_case(&session.model.nick);
@@ -465,6 +548,354 @@ impl App {
     }
 }
 
+impl App {
+    /// Whether a channel of the open server is muted.
+    fn is_muted(&self, channel: &str) -> bool {
+        let scope = Scope::Chat(self.sessions[self.active].server.id.clone(), channel.into());
+        self.alerts.effective(&scope).channels == Some(Channels::Off)
+    }
+
+    fn alert_settings<'a>(&'a self, scope: &'a Scope) -> Element<'a, Message> {
+        let above = scope.above().map(|above| self.alerts.effective(&above));
+        let (heading, about) = match scope {
+            Scope::All => (t("Notifications", "Powiadomienia").to_string(), t("A server or a conversation can have its own settings.", "Serwer albo rozmowa może mieć własne ustawienia.")),
+            Scope::Server(id) => {
+                let name = self.sessions.iter().find(|session| session.server.id == *id).map_or("", |session| session.server.title());
+                (format!("{}: {name}", t("Notifications", "Powiadomienia")), FROM_CLIENT.get())
+            }
+            Scope::Chat(_, chat) => (format!("{}: {chat}", t("Notifications", "Powiadomienia")), t("\"Default\" follows the settings of the server.", "„Domyślne” bierze wartość z ustawień serwera.")),
+        };
+        let has_channels = !matches!(scope, Scope::Chat(_, chat) if !is_channel(chat));
+        let has_private = !matches!(scope, Scope::Chat(_, chat) if is_channel(chat));
+        // On the top level there is nothing to inherit from, so what applies is shown as chosen.
+        let own = if above.is_some() { self.alerts.own(scope) } else { self.alerts.effective(scope) };
+        column![
+            text(heading).size(20).font(BOLD).color(ZINC_100).wrapping(WRAP),
+            text(about).size(12).color(ZINC_400).wrapping(WRAP),
+            rules(own, above, has_channels, has_private),
+            row![space().width(Fill), primary(t("Close", "Zamknij")).on_press(Message::Cancel)],
+        ]
+        .spacing(12)
+        .width(560)
+        .into()
+    }
+
+    /// What applies to all servers; a server can have its own values, except for the previews.
+    fn client_settings(&self) -> Element<'_, Message> {
+        let client = &self.client;
+        let previews = switch(
+            t("Link previews", "Podglądy linków"),
+            t(
+                "Show images, videos, YouTube, tweets and websites below messages. Their sites learn the address of this computer.",
+                "Pokazuj pod wiadomościami obrazy, filmy, YouTube, tweety i strony. Ich serwery poznają adres tego komputera.",
+            ),
+            client.previews,
+            move |previews| Message::Client(Client { previews, ..client.clone() }),
+        );
+        let motd = [Motd::Changed, Motd::Always, Motd::Never].map(|motd| (motd, motd_label(motd).to_string()));
+        let motd = pick(motd.into(), &client.motd, move |motd| Message::Client(Client { motd, ..client.clone() }));
+        let names = [Names::Nick, Names::RealName, Names::Username].map(|names| (names, names_label(names).to_string()));
+        let names = pick(names.into(), &client.names, move |names| Message::Client(Client { names, ..client.clone() }));
+        let fold = [false, true].map(|fold| (fold, fold_label(fold).to_string()));
+        let fold = pick(fold.into(), &client.fold_images, move |fold_images| Message::Client(Client { fold_images, ..client.clone() }));
+        let upload = move |uploads| Message::Client(Client { uploads, ..client.clone() });
+        let uploads = &client.uploads;
+        let hosts = [
+            (Host::Disabled, t("Disabled", "Wyłączone")),
+            (Host::Litterbox, t("Litterbox (public, expires after 1 h - 72 h)", "Litterbox (publiczne, wygasa po 1 h - 72 h)")),
+            (Host::Pomf, t("POMF / Pomf.cat (public)", "POMF / Pomf.cat (publiczne)")),
+        ];
+        let hosts = hosts.map(|(host, label)| (host, label.to_string())).into();
+        let mut provider = column![pick(hosts, &uploads.to, move |to| upload(Uploads { to, ..uploads.clone() })).width(Fill)].spacing(8);
+        match uploads.to {
+            Host::Disabled => {}
+            Host::Litterbox => {
+                let hours = [1, 12, 24, 72].map(|hours| (hours, format!("{} {hours} h", t("Expires after", "Wygasa po"))));
+                provider = provider.push(pick(hours.into(), &uploads.hours, move |hours| upload(Uploads { hours, ..uploads.clone() })).width(Fill));
+            }
+            Host::Pomf => {
+                let address = field("https://pomf.cat/upload.php", &uploads.pomf);
+                provider = provider.push(address.on_input(move |pomf| upload(Uploads { pomf, ..uploads.clone() })));
+            }
+        }
+        column![
+            text(t("Settings", "Ustawienia")).size(24).font(BOLD).color(ZINC_100).width(Fill).align_x(Center),
+            previews,
+            card_with(SCROLL, MOTD_TITLE.get(), t("When to show the message of the day of a server.", "Kiedy pokazywać wiadomość dnia serwera."), motd.width(Fill)),
+            card_with(SPARKLES, NAMES_TITLE.get(), t("What people are called in the chat and on the list.", "Jak nazywać osoby na czacie i na liście."), names.width(Fill)),
+            card_with(EYE_OFF, FOLD_TITLE.get(), t("Whether images in the chat start collapsed.", "Czy obrazy na czacie są na początku zwinięte."), fold.width(Fill)),
+            card_with(
+                PAPERCLIP,
+                t("File sharing provider", "Dostawca wysyłania plików"),
+                t("Attached files go to this site, where anyone with the link can open them.", "Załączniki trafiają na tę stronę, a otworzyć je może każdy, kto ma link."),
+                provider,
+            ),
+            row![space().width(Fill), primary(t("Close", "Zamknij")).on_press(Message::Cancel)],
+        ]
+        .spacing(16)
+        .width(560)
+        .into()
+    }
+
+    fn motd<'a>(&'a self, session: &'a Session) -> Element<'a, Message> {
+        let lines = session.model.motd.iter().map(|line| {
+            let spans: Vec<text::Span<'a, String, Font>> = link_spans(line).collect();
+            let line = rich_text(spans).on_link_click(Message::Link).size(13).font(Font::MONOSPACE).color(ZINC_200).wrapping(text::Wrapping::None);
+            container(line).height(18).into()
+        });
+        let both = Direction::Both { vertical: Scrollbar::new().width(8).scroller_width(6), horizontal: Scrollbar::new().width(8).scroller_width(6) };
+        let content = scrollable(container(column(lines)).padding(16)).direction(both).style(|_, status| scroll_style(status, None)).width(Fill);
+        let policy = pick(motd_choices(self.client.motd), &(session.server.motd, false), |(motd, nowhere)| Message::Motd(motd, nowhere));
+        column![
+            row![icon(SCROLL, 20.0, INDIGO), text(t("Message of the day", "Wiadomość dnia")).size(18).font(BOLD).color(ZINC_100)].spacing(8).align_y(Center),
+            text(session.server.title()).size(12).color(ZINC_400).wrapping(WRAP),
+            container(content).max_height(420).style(|_| container::background(SIDE).border(border::rounded(12).width(1).color(BORDER))),
+            row![
+                text(t("Show on connect:", "Pokaż po połączeniu:")).size(12).color(ZINC_400),
+                container(policy).width(Fill),
+                primary(t("Close", "Zamknij")).on_press(Message::Cancel),
+            ]
+            .spacing(8)
+            .align_y(Center),
+        ]
+        .spacing(12)
+        .width(680)
+        .into()
+    }
+}
+
+/// A text in both languages that is used in more than one place.
+struct Both(&'static str, &'static str);
+
+impl Both {
+    fn get(&self) -> &'static str {
+        t(self.0, self.1)
+    }
+}
+
+const MOTD_TITLE: Both = Both("Message of the day (MOTD)", "Wiadomość dnia (MOTD)");
+const NAMES_TITLE: Both = Both("User display name format", "Format nazwy użytkownika");
+const FOLD_TITLE: Both = Both("Image preview collapse", "Zwijanie podglądów obrazów");
+const FROM_CLIENT: Both = Both(
+    "Customize notification rules for messages on this server. Choose \"Default\" to inherit from client settings.",
+    "Dostosuj reguły powiadomień dla wiadomości na tym serwerze. Wybierz „Domyślne”, aby dziedziczyć z ustawień klienta.",
+);
+
+fn motd_label(motd: Motd) -> &'static str {
+    match motd {
+        Motd::Changed => t("When changed", "Po zmianie"),
+        Motd::Always => t("Always", "Zawsze"),
+        Motd::Never => t("Never", "Nigdy"),
+    }
+}
+
+fn names_label(names: Names) -> &'static str {
+    match names {
+        Names::Nick => t("Nickname", "Nick"),
+        Names::RealName => t("Real name", "Prawdziwe imię"),
+        Names::Username => t("Username", "Nazwa użytkownika"),
+    }
+}
+
+fn fold_label(fold: bool) -> &'static str {
+    if fold { t("Collapsed", "Zwinięte") } else { t("Expanded", "Rozwinięte") }
+}
+
+/// "Default" with the value it stands for.
+fn default_label(value: &str) -> String {
+    format!("{} ({value})", t("Default", "Domyślne"))
+}
+
+/// When a server shows its message of the day; `(_, true)` is never on any server.
+fn motd_choices(client: Motd) -> Vec<((Option<Motd>, bool), String)> {
+    let default = format!("{}: {}", t("global setting", "ustawienie globalne"), motd_label(client));
+    vec![
+        ((None, false), default_label(&default)),
+        ((Some(Motd::Changed), false), t("Only when changed", "Tylko po zmianie").into()),
+        ((Some(Motd::Always), false), t("Always show on connect", "Zawsze pokazuj po połączeniu").into()),
+        ((Some(Motd::Never), false), t("Don't show again (this server)", "Nie pokazuj ponownie (ten serwer)").into()),
+        ((None, true), t("Don't show again (all servers)", "Nie pokazuj ponownie (wszystkie serwery)").into()),
+    ]
+}
+
+/// The notification settings of one level, a row for each.
+fn rules<'a>(own: Rules, above: Option<Rules>, has_channels: bool, has_private: bool) -> Element<'a, Message> {
+    let applied = own.or(above.unwrap_or_default());
+    let on_off = [(true, t("Enabled", "Włączone").to_string()), (false, t("Disabled", "Wyłączone").to_string())];
+    let modes = [
+        (Channels::Mentions, t("Mentions only", "Tylko wzmianki").to_string()),
+        (Channels::All, t("All messages", "Wszystkie wiadomości").to_string()),
+        (Channels::Off, t("Disabled", "Wyłączone").to_string()),
+    ];
+    let tones = [
+        (Tone::Chime, t("Harmonic Chime", "Harmonijny dzwonek").to_string()),
+        (Tone::Ping, t("Crisp Ping", "Wyraźny ping").to_string()),
+        (Tone::Bell, t("Warm Bell", "Ciepły dzwonek").to_string()),
+        (Tone::Pop, t("Bubble Pop", "Bąbelkowy pop").to_string()),
+        (Tone::Marimba, "Marimba".to_string()),
+        (Tone::Glass, t("Glass Tap", "Szklane stuknięcie").to_string()),
+    ];
+    let pauses = [0, 1, 2, 3, 5, 10, 30, 60].map(|seconds| (seconds, format!("{seconds} s")));
+    let line = |image, label, control: Element<'a, Message>| {
+        let label = row![icon(image, 14.0, ZINC_500), text(label).size(12).font(SEMIBOLD).color(ZINC_200).wrapping(WRAP)].spacing(6).align_y(Center);
+        let content = row![container(label).width(Fill), control].spacing(12).align_y(Center);
+        column![bar(Fill, 1, ZINC_700.scale_alpha(0.6), border::radius(0)), container(content).padding([8, 0])].into()
+    };
+    let with_test = |tone: Option<Tone>, control| {
+        let test = row![icon(PLAY_SOLID, 12.0, INDIGO), text("Test").size(12).font(MEDIUM)].spacing(6).align_y(Center);
+        row![button(test).padding([7, 12]).style(outlined).on_press_maybe(tone.map(Message::TestTone)), control].spacing(8).align_y(Center).into()
+    };
+
+    let mut lines: Vec<Element<'a, Message>> = Vec::new();
+    if has_channels {
+        let control = choice(&modes, own.channels, above.map(|above| above.channels), Rule::Channels);
+        lines.push(line(HASH, t("Channel notifications", "Powiadomienia o kanałach"), control));
+    }
+    if has_private {
+        let control = choice(&on_off, own.private, above.map(|above| above.private), Rule::Private);
+        lines.push(line(MESSAGE, t("Private message notifications", "Powiadomienia o prywatnych wiadomościach"), control));
+    }
+    let control = choice(&on_off, own.sound, above.map(|above| above.sound), Rule::Sound);
+    lines.push(line(VOLUME, t("Sound alert", "Alert dźwiękowy"), control));
+    if applied.sound == Some(true) && has_channels {
+        let control = choice(&tones, own.tone, above.map(|above| above.tone), Rule::Tone);
+        lines.push(line(VOLUME, t("Channel sound", "Dźwięk kanałów"), with_test(applied.tone, control)));
+    }
+    if applied.sound == Some(true) && has_private {
+        let control = choice(&tones, own.private_tone, above.map(|above| above.private_tone), Rule::PrivateTone);
+        lines.push(line(VOLUME, t("Private message sound", "Dźwięk prywatnych wiadomości"), with_test(applied.private_tone, control)));
+    }
+    let control = choice(&pauses, own.cooldown, above.map(|above| above.cooldown), Rule::Cooldown);
+    lines.push(line(CLOCK, t("Pause between notifications", "Przerwa między powiadomieniami / limit"), control));
+    let control = choice(&on_off, own.popup, above.map(|above| above.popup), Rule::Popup);
+    lines.push(line(BELL, t("Desktop notification", "Powiadomienie na pulpicie"), control));
+    let control = choice(&on_off, own.taskbar, above.map(|above| above.taskbar), Rule::Taskbar);
+    lines.push(line(MONITOR, t("Taskbar alert", "Alert na pasku zadań"), control));
+    column(lines).into()
+}
+
+/// A list of values. With `above`, the first one is "Default" and shows what it stands for.
+fn choice<'a, T: Copy + PartialEq + 'static>(values: &[(T, String)], own: Option<T>, above: Option<Option<T>>, rule: fn(Option<T>) -> Rule) -> Element<'a, Message> {
+    let default = above.map(|above| {
+        let value = values.iter().find(|(value, _)| Some(*value) == above).map_or("", |(_, label)| label);
+        (None, format!("🌐 {}", default_label(value)))
+    });
+    let options = default.into_iter().chain(values.iter().map(|(value, label)| (Some(*value), label.clone()))).collect();
+    pick(options, &own, move |value| Message::Rule(rule(value))).into()
+}
+
+type Pick<'a, T> = pick_list::PickList<'a, Choice<T>, Vec<Choice<T>>, Choice<T>, Message>;
+
+/// A list of labelled values with one chosen.
+fn pick<'a, T: Clone + PartialEq + 'static>(options: Vec<(T, String)>, chosen: &T, message: impl Fn(T) -> Message + 'a) -> Pick<'a, T> {
+    let options: Vec<Choice<T>> = options.into_iter().map(|(value, label)| Choice(value, label)).collect();
+    let selected = options.iter().find(|option| option.0 == *chosen).cloned();
+    pick_list(options, selected, move |option| message(option.0))
+        .padding([7, 12])
+        .text_size(12)
+        .font(SEMIBOLD)
+        .style(|_, status| {
+            let active = !matches!(status, pick_list::Status::Active);
+            pick_list::Style {
+                text_color: ZINC_100,
+                placeholder_color: ZINC_400,
+                handle_color: ZINC_100,
+                background: RAIL.into(),
+                border: border::rounded(8).width(1).color(if active { INDIGO } else { ZINC_700 }),
+            }
+        })
+        .menu_style(|_| menu::Style {
+            background: RAIL.into(),
+            border: border::rounded(6).width(1).color(ZINC_700),
+            text_color: ZINC_200,
+            selected_text_color: Color::WHITE,
+            selected_background: INDIGO.into(),
+            shadow: Shadow::default(),
+        })
+}
+
+#[derive(Clone, PartialEq)]
+struct Choice<T>(T, String);
+
+impl<T> std::fmt::Display for Choice<T> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.1)
+    }
+}
+
+/// A framed group of settings.
+fn setting<'a>(content: impl Into<Element<'a, Message>>) -> container::Container<'a, Message> {
+    container(content).padding(14).width(Fill).style(|_| container::background(SIDE).border(border::rounded(12).width(1).color(ZINC_700.scale_alpha(0.6))))
+}
+
+/// A setting that is on or off.
+fn switch<'a>(label: &'a str, about: &'a str, value: bool, message: impl Fn(bool) -> Message + 'a) -> Element<'a, Message> {
+    let texts = column![text(label).font(SEMIBOLD).color(ZINC_200), text(about).size(12).color(ZINC_400).wrapping(WRAP)].spacing(2).width(Fill);
+    let toggle = toggler(value).size(24).on_toggle(message).style(|_, status| {
+        let (toggler::Status::Active { is_toggled } | toggler::Status::Hovered { is_toggled } | toggler::Status::Disabled { is_toggled }) = status;
+        toggler::Style {
+            background: if is_toggled { EMERALD } else { ZINC_600 }.into(),
+            background_border_width: 0.0,
+            background_border_color: Color::TRANSPARENT,
+            foreground: Color::WHITE.into(),
+            foreground_border_width: 0.0,
+            foreground_border_color: Color::TRANSPARENT,
+            text_color: None,
+            border_radius: None,
+            padding_ratio: 0.1,
+        }
+    });
+    setting(row![texts, toggle].spacing(12).align_y(Center)).into()
+}
+
+/// A setting with an icon, an explanation and a control below.
+fn card_with<'a>(image: &'static [u8], label: &'a str, about: &'a str, control: impl Into<Element<'a, Message>>) -> Element<'a, Message> {
+    let heading = row![icon(image, 16.0, INDIGO), text(label).font(SEMIBOLD).color(ZINC_200)].spacing(8).align_y(Center);
+    setting(column![heading, text(about).size(12).color(ZINC_400).wrapping(WRAP), control.into()].spacing(10)).into()
+}
+
+/// Asks before a server is removed.
+fn removal(session: &Session) -> Element<'_, Message> {
+    let question = if *POLISH {
+        format!("Serwer {} zniknie z Luny razem z ustawieniami. Historia rozmów zostanie na dysku.", session.server.title())
+    } else {
+        format!("The server {} will disappear from Luna with its settings. The history stays on the disk.", session.server.title())
+    };
+    let remove = button(text(t("Remove server", "Usuń serwer")).font(MEDIUM)).padding([9, 16]).style(filled(color!(0xe11d48), Color::WHITE));
+    column![
+        text(t("Remove server", "Usuń serwer")).size(24).font(BOLD).color(ZINC_100).width(Fill).align_x(Center),
+        text(question).color(ZINC_400).wrapping(WRAP).width(Fill).align_x(Center),
+        row![space().width(Fill), cancel(), remove.on_press(Message::ConfirmRemoval)].spacing(8),
+    ]
+    .spacing(16)
+    .width(400)
+    .into()
+}
+
+/// The title and text of a notification for the `count`th message since the conversation was read.
+pub fn popup_text(alert: &Alert, count: usize) -> (String, String) {
+    popup_text_in(alert, count, *POLISH)
+}
+
+fn popup_text_in(Alert { chat, sender, text, .. }: &Alert, count: usize, polish: bool) -> (String, String) {
+    // Other control characters would make the notification invalid.
+    let text: String = text.chars().filter(|c| !c.is_control()).collect();
+    if count < 2 {
+        let place = match (is_channel(chat), polish) {
+            (true, _) => chat,
+            (false, true) => "Prywatna wiadomość",
+            (false, false) => "Private Message",
+        };
+        return (format!("{sender} ({place})"), text);
+    }
+    let new = match (polish, count % 10, count % 100) {
+        (false, ..) => "new messages",
+        (true, 2..=4, tens) if !(12..=14).contains(&tens) => "nowe wiadomości",
+        _ => "nowych wiadomości",
+    };
+    (format!("{chat} ({count} {new})"), format!("{sender}: {text}"))
+}
+
 /// The name without the `#`, which is drawn as an icon.
 fn title(name: &str) -> &str {
     name.strip_prefix('#').unwrap_or(name)
@@ -474,7 +905,7 @@ fn title(name: &str) -> &str {
 fn status(session: &Session) -> Element<'_, Message> {
     let (color, label) = match (&session.connection, &session.sender, &session.closed) {
         (Some(_), Some(_), _) => (EMERALD, None),
-        (Some(_), None, _) if !session.server.connect => (AMBER, Some(t("Disconnecting…", "Rozłączanie…").to_string())),
+        (Some(_), None, _) if !session.wanted => (AMBER, Some(t("Disconnecting…", "Rozłączanie…").to_string())),
         (Some(_), None, _) => (AMBER, Some(t("Connecting…", "Łączenie…").to_string())),
         (None, _, Some(reason)) => (ROSE, Some(format!("Offline: {reason}"))),
         (None, _, None) => (ROSE, Some("Offline".to_string())),
@@ -495,7 +926,7 @@ fn status(session: &Session) -> Element<'_, Message> {
     tooltip(pill, tip_box(tooltip_label), tooltip::Position::Bottom).into()
 }
 
-fn menu(session: &Session) -> Element<'_, Message> {
+fn server_menu(session: &Session) -> Element<'_, Message> {
     let entry = |label, image, color, action| {
         button(row![text(label).font(MEDIUM).color(color).width(Fill), icon(image, 16.0, color)].align_y(Center))
             .width(Fill)
@@ -511,13 +942,23 @@ fn menu(session: &Session) -> Element<'_, Message> {
     let join = session.sender.is_some().then_some(Message::Prompt(true));
     container(column![
         entry(t("Server settings", "Ustawienia serwera"), SETTINGS, ZINC_400, Some(Message::EditServer)),
+        entry(t("Server notifications", "Powiadomienia serwera"), BELL, ZINC_400, Some(Message::Alerts(Scope::Server(session.server.id.clone())))),
         entry(t("Join channel", "Dołącz do kanału"), PLUS, ZINC_400, join),
         connection,
+        entry(t("Remove server", "Usuń serwer"), TRASH, ROSE, Some(Message::Remove)),
     ])
     .padding(4)
     .width(224)
     .style(|_| container::background(MENU).border(border::rounded(6).width(1).color(EDGE)))
     .into()
+}
+
+/// Shows a large window that takes most of the height.
+fn sheet(content: Element<'_, Message>, can_close: bool) -> Element<'_, Message> {
+    let card = container(content).height(FillPortion(8)).max_width(896).style(|_| container::background(CHAT).border(border::rounded(12).width(1).color(BORDER)));
+    let middle = column![space().height(FillPortion(1)), opaque(card), space().height(FillPortion(1))].align_x(Center);
+    let backdrop = mouse_area(container(middle).center_x(Fill).height(Fill).padding([0, 16]).style(|_| container::background(Color::BLACK.scale_alpha(0.8))));
+    opaque(if can_close { backdrop.on_press(Message::Cancel) } else { backdrop })
 }
 
 /// Shows a window above the app. A click outside closes it when it can be closed.
@@ -535,6 +976,42 @@ fn dialog(content: Element<'_, Message>, can_close: bool) -> Element<'_, Message
         backdrop = backdrop.on_press(Message::Cancel);
     }
     opaque(backdrop)
+}
+
+impl Offer {
+    fn view(&self) -> Element<'_, Message> {
+        let versions = row![
+            text(format!("v{}", update::current())).size(12).font(Font::MONOSPACE).color(ZINC_400),
+            icon(CHEVRON_RIGHT, 16.0, INDIGO),
+            text(format!("v{}", self.release.version)).font(Font::MONOSPACE).color(INDIGO_400),
+        ];
+        let versions = container(versions.spacing(12).align_y(Center)).center_x(Fill).padding(12);
+        let mut content = column![
+            text(t("New version available", "Dostępna nowa wersja")).size(20).font(BOLD).color(ZINC_100).width(Fill).align_x(Center),
+            versions.style(|_| container::background(SIDE).border(border::rounded(12).width(1).color(ZINC_700))),
+        ];
+        if !self.release.notes.is_empty() {
+            let notes = container(text(&self.release.notes).size(12).color(ZINC_300).wrapping(WRAP)).padding(12).width(Fill);
+            let notes = container(scrollable(notes)).max_height(200).style(|_| container::background(RAIL).border(border::rounded(8)));
+            content = content.push(column![text(t("What's new:", "Co nowego:")).size(12).font(BOLD).color(ZINC_300), notes].spacing(6));
+        }
+        if let Some(error) = &self.error {
+            let failed = format!("{}: {error}", t("The update failed", "Aktualizacja nie powiodła się"));
+            content = content.push(text(failed).size(12).color(ROSE).wrapping(WRAP));
+        }
+        let mut buttons = row![space().width(Fill)].spacing(8);
+        if self.installing {
+            buttons = buttons.push(text(t("Downloading update...", "Pobieranie aktualizacji...")).color(INDIGO_400));
+        } else {
+            buttons = buttons.push(secondary(t("Remind me later", "Przypomnij mi później")).on_press(Message::Cancel));
+            if self.error.is_some() {
+                let page = format!("{}/latest", update::RELEASES);
+                buttons = buttons.push(secondary(t("Open the website", "Otwórz stronę")).on_press(Message::Link(page)));
+            }
+            buttons = buttons.push(primary(t("Update now", "Aktualizuj teraz")).on_press(Message::InstallUpdate));
+        }
+        content.push(buttons.align_y(Center)).spacing(16).width(480).into()
+    }
 }
 
 impl Link {
@@ -596,57 +1073,6 @@ impl Prompt {
     }
 }
 
-impl Form {
-    fn view(&self, can_cancel: bool) -> Element<'_, Message> {
-        let input = |label: String, hint, value, name| {
-            let input = field(hint, value).on_input(move |value| Message::Input(name, value)).on_submit(Message::Save);
-            column![text(label.to_uppercase()).size(12).font(BOLD).color(ZINC_300), input.secure(matches!(name, Field::Password))].spacing(8)
-        };
-        let heading = if self.id.is_some() { t("Server settings", "Ustawienia serwera") } else { t("Add a server", "Dodaj serwer") };
-        let mut form = column![
-            text(heading).size(24).font(BOLD).color(ZINC_100).width(Fill).align_x(Center),
-            row![
-                input(t("Host / address", "Host / adres").into(), "irc.libera.chat", &self.host, Field::Host).width(FillPortion(2)),
-                input("Port".into(), "6697", &self.port, Field::Port).width(FillPortion(1)),
-            ]
-            .spacing(12),
-            checkbox(self.tls).label(t("Use TLS / SSL", "Użyj TLS / SSL")).on_toggle(Message::Tls),
-            input("Nick".into(), "Nick", &self.nick, Field::Nick),
-            column![
-                input(t("Password (optional)", "Hasło (opcjonalnie)").into(), "", &self.password, Field::Password),
-                text(t("The password is saved unencrypted on this computer", "Hasło jest zapisywane na tym komputerze bez szyfrowania"))
-                    .size(12)
-                    .color(ZINC_400),
-            ]
-            .spacing(6),
-            input(t("Channels", "Kanały").into(), "#luna, #test", &self.channels, Field::Channels),
-        ]
-        .spacing(16)
-        .width(440);
-        if !self.folders.is_empty() {
-            let pick = pick_list(self.folders.as_slice(), self.folder.as_ref(), |folder| Message::Folder(Some(folder)))
-                .placeholder(t("Older history from Luna (optional)", "Starsza historia z Luny (opcjonalnie)"))
-                .padding(10)
-                .width(Fill);
-            let clear = secondary(t("Clear", "Wyczyść")).on_press_maybe(self.folder.as_ref().map(|_| Message::Folder(None)));
-            form = form.push(row![pick, clear].spacing(8).align_y(Center));
-        }
-        if let Some(error) = self.error {
-            form = form.push(text(error).color(ROSE));
-        }
-        let mut actions = row![].spacing(8);
-        if self.id.is_some() {
-            let label = if self.confirm_removal { t("Click again to remove", "Kliknij ponownie, aby usunąć") } else { t("Remove server", "Usuń serwer") };
-            actions = actions.push(button(text(label).font(MEDIUM)).padding([9, 16]).style(filled(color!(0xbe123c), Color::WHITE)).on_press(Message::Remove));
-        }
-        actions = actions.push(space().width(Fill));
-        if can_cancel {
-            actions = actions.push(cancel());
-        }
-        form.push(actions.push(primary(t("Save and connect", "Zapisz i połącz")).on_press(Message::Save))).into()
-    }
-}
-
 /// Whether a message belongs under the header of the one before it.
 fn continues(previous: &Line, line: &Line) -> bool {
     let same_author = matches!((&previous.nick, &line.nick), (Some(a), Some(b)) if a.eq_ignore_ascii_case(b));
@@ -684,7 +1110,16 @@ fn chat_text<'a>(spans: Vec<text::Span<'a, String, Font>>, color: Color) -> Elem
     ChatText { spans, size: 14.0, line_height: LINE, color, selection: INDIGO.scale_alpha(0.6), on_link: Message::Link }.into()
 }
 
-fn message<'a>(line: &'a Line, compact: bool, me: &str) -> Element<'a, Message> {
+/// `name` is what the author is called. `media` is None when the previews are turned off, and `folds` tells whether images start folded.
+fn message<'a>(
+    line: &'a Line,
+    name: Option<&'a str>,
+    compact: bool,
+    me: &'a str,
+    media: Option<&'a Media>,
+    folds: bool,
+    revealed: &'a HashSet<String>,
+) -> Element<'a, Message> {
     let short_time = text(line.time.get(11..16).unwrap_or_default()).size(10).font(Font::MONOSPACE).color(ZINC_500).line_height(LINE);
     let Some(nick) = &line.nick else {
         let shown = system_text(&line.text, *POLISH);
@@ -693,31 +1128,16 @@ fn message<'a>(line: &'a Line, compact: bool, me: &str) -> Element<'a, Message> 
         return container(row![container(short_time).center_x(40), body].spacing(8).align_y(Center)).padding([4, 19]).into();
     };
 
-    let mut spans: Vec<text::Span<'a, String, Font>> = Vec::new();
-    if line.action {
-        spans.push(text::Span::new("* ").font(BOLD).color(INDIGO_400));
-        spans.push(text::Span::new(nick.as_str()).font(SEMIBOLD).color(ZINC_100));
-        spans.push(text::Span::new(" "));
+    let name = name.unwrap_or(nick);
+    let mut writer = markdown::Writer::new(&line.text, (&line.time, nick), line.mention.then_some(me), media, revealed);
+    let written = if line.action { writer.action(name) } else { writer.message() };
+    let mut body = column![].width(Fill);
+    if writer.has_text || writer.links.is_empty() {
+        body = body.push(written);
     }
-    for (is_link, part) in split_links(&line.text) {
-        if !line.mention || is_link {
-            let span = link_span(is_link, part);
-            spans.push(if line.action { span.font(ITALIC) } else { span });
-            continue;
-        }
-        for (mention, part) in split_mentions(part, me) {
-            let span = text::Span::new(part);
-            if mention {
-                let edge = border::rounded(4).width(1).color(AMBER.scale_alpha(0.3));
-                let span = span.font(SEMIBOLD).size(12).color(AMBER_200).background(AMBER.scale_alpha(0.35)).border(edge);
-                // The padding is painted over the neighbours, so thin spaces make room for it.
-                spans.extend([text::Span::new("\u{2009}"), span.padding([2, 4]), text::Span::new("\u{2009}")]);
-            } else {
-                spans.push(span);
-            }
-        }
-    }
-    let body = chat_text(spans, ZINC_300);
+    let previews: Vec<_> = media.into_iter().flat_map(|media| writer.links.iter().filter_map(|link| preview(link, media, folds))).collect();
+    let has_previews = !previews.is_empty();
+    let body = body.extend(previews);
 
     let (content, padding) = if compact {
         (row![space().width(40), body], padding::horizontal(19).vertical(2))
@@ -725,7 +1145,7 @@ fn message<'a>(line: &'a Line, compact: bool, me: &str) -> Element<'a, Message> 
         let time = text(long_time(&line.time, *POLISH)).size(12).color(ZINC_400).line_height(LINE);
         let mut header = row![].spacing(8).align_y(Center);
         if !line.action {
-            header = header.push(text(nick).font(SEMIBOLD).color(ZINC_100).line_height(LINE));
+            header = header.push(text(name).font(SEMIBOLD).color(ZINC_100).line_height(LINE));
         }
         (row![avatar(nick, 40.0), column![header.push(time), body]], padding::horizontal(19).top(10).bottom(2))
     };
@@ -738,12 +1158,213 @@ fn message<'a>(line: &'a Line, compact: bool, me: &str) -> Element<'a, Message> 
     if mention {
         base = base.push(bar(3, Fill, AMBER, border::radius(0)));
     }
-    let time = compact.then(|| container(short_time).center_x(40).center_y(Fill));
+    let time = compact.then(|| {
+        let time = container(short_time).center_x(40);
+        if has_previews { time.padding(padding::top(2)) } else { time.center_y(Fill) }
+    });
     // Painted above the row, so it has to stay almost transparent.
     hover(
         base,
         container(time).padding(padding::left(19)).width(Fill).height(Fill).style(|_| container::background(Color::WHITE.scale_alpha(0.03))),
     )
+}
+
+/// What is behind a link, below its message. Downloads only when it comes close to the visible part.
+fn preview<'a>(link: &'a str, media: &'a Media, folds: bool) -> Option<Element<'a, Message>> {
+    let kind = media::kind(link);
+    let source = if let Kind::YouTube(source) | Kind::Tweet(source) = &kind { source.clone() } else { link.to_string() };
+    let state = media.get(&source);
+    // Clicking changes how an image starts.
+    let is_folded = media.folded.contains(link) != folds;
+    let content = match (state, &kind) {
+        // Not downloaded until it is unfolded.
+        (None, Kind::Image) if is_folded => return Some(container(folded(link)).padding(padding::top(6)).into()),
+        // Its address says enough, so nothing is downloaded.
+        (_, Kind::Video) => return Some(container(film(link)).padding(padding::top(6)).into()),
+        (Some(State::Ready(Content::Video)), _) => film(link),
+        (Some(State::Ready(Content::Picture(picture))), Kind::YouTube(_)) => youtube(link, Some(picture)),
+        (_, Kind::YouTube(_)) => youtube(link, None),
+        (Some(State::Ready(Content::Picture(_)) | State::Dropped(_)), _) if is_folded => folded(link),
+        (Some(State::Ready(Content::Picture(picture))), _) => {
+            let shown = zoomable(card(Show(picture), Color::TRANSPARENT), link);
+            let fold = button(icon(CHEVRON_DOWN, 14.0, Color::WHITE)).padding(6).style(flat(Some(Color::BLACK.scale_alpha(0.6)), 6.0));
+            let fold = tooltip(fold.on_press_with(move || Message::FoldImage(link.into())), tip_box(t("Collapse image", "Zwiń obraz")), tooltip::Position::Left);
+            hover(shown, container(fold).align_right(Fill).padding(8))
+        }
+        (Some(State::Dropped(size)), _) => waiting(size.width, size.height),
+        (Some(State::Ready(Content::Page(page))), _) => website(link, page, media),
+        (Some(State::Ready(Content::Tweet(tweet))), _) => tweet_card(link, tweet, media),
+        (Some(State::Ready(Content::Nothing)), _) => return None,
+        (None | Some(State::Loading), Kind::Image) => waiting(280.0, 160.0),
+        // Nothing to see until it is known what this is.
+        (None | Some(State::Loading), _) => return Some(when_seen(space().width(1).height(1), source, state)),
+    };
+    Some(container(when_seen(content, source, state)).padding(padding::top(6)).into())
+}
+
+/// Reports that the content came close to the visible part, also again after it was dropped.
+fn when_seen<'a>(content: impl Into<Element<'a, Message>>, source: String, state: Option<&State>) -> Element<'a, Message> {
+    let key = (source.clone(), matches!(state, None | Some(State::Dropped(_))));
+    sensor(content).on_show(move |_| Message::Preview(source.clone())).anticipate(400).key(key).into()
+}
+
+/// A frame around a picture, whose corners are already round.
+fn card<'a>(content: impl Into<Element<'a, Message>>, color: Color) -> container::Container<'a, Message> {
+    container(content).padding(1).style(move |_| container::background(color).border(border::rounded(8).width(1).color(BORDER)))
+}
+
+fn waiting<'a>(width: f32, height: f32) -> Element<'a, Message> {
+    card(container(icon(IMAGE, 24.0, ZINC_500)).center_x(width).center_y(height), SIDE).into()
+}
+
+/// An image folded to its name.
+fn folded(link: &str) -> Element<'_, Message> {
+    let name = container(text(file_name(link)).size(12).font(SEMIBOLD).color(ZINC_200).wrapping(text::Wrapping::None)).max_width(180).clip(true);
+    let show = row![text(t("Show", "Pokaż")).size(12).font(MEDIUM).color(INDIGO_400), icon(CHEVRON_DOWN, 14.0, INDIGO_400)].spacing(4).align_y(Center);
+    let content = row![icon(IMAGE, 16.0, INDIGO_400), name, show].spacing(10).align_y(Center);
+    button(content).padding(10).style(flat(Some(SIDE), 8.0)).on_press_with(move || Message::FoldImage(link.into())).into()
+}
+
+/// The thumbnail of a film on YouTube, which opens in the browser.
+fn youtube<'a>(link: &'a str, thumbnail: Option<&'a Picture>) -> Element<'a, Message> {
+    let play = container(icon(PLAY_SOLID, 20.0, Color::WHITE)).center_x(64).center_y(44);
+    let play = play.style(|_| container::background(color!(0xdc2626)).border(border::rounded(12)));
+    let mut layers = stack![space().width(VIDEO.width).height(VIDEO.height)];
+    if let Some(picture) = thumbnail {
+        layers = layers.push(container(Show(picture)).center(Fill));
+        layers = layers.push(container(space()).width(Fill).height(Fill).style(|_| container::background(Color::BLACK.scale_alpha(0.2)).border(border::rounded(8))));
+    }
+    mouse_area(card(layers.push(container(play).center(Fill)), Color::BLACK))
+        .interaction(mouse::Interaction::Pointer)
+        .on_press(Message::Link(link.into()))
+        .into()
+}
+
+/// A video file, which opens in the browser.
+fn film(link: &str) -> Element<'_, Message> {
+    let name = file_name(link);
+    let ending = name.rsplit_once('.').map_or("VIDEO".to_string(), |(_, ending)| ending.to_uppercase());
+    let badge = container(text(ending).size(10).font(Font::MONOSPACE).color(ZINC_300)).padding([2, 6]);
+    let badge = badge.style(|_| container::background(ZINC_700).border(border::rounded(4)));
+    let name = container(text(name).size(12).font(MEDIUM).color(ZINC_200).wrapping(text::Wrapping::None)).width(Fill).clip(true);
+    let play = container(icon(PLAY_SOLID, 24.0, Color::WHITE)).center(56).style(|_| container::background(INDIGO).border(border::rounded(28)));
+    let content = column![
+        row![name, badge].spacing(8).align_y(Center),
+        container(play).center(Fill),
+        text(t("Click to play in the browser", "Kliknij, aby odtworzyć w przeglądarce")).size(11).color(ZINC_400),
+    ];
+    let content = container(content).width(VIDEO.width).height(VIDEO.height).padding(12);
+    mouse_area(card(content, color!(0x09090b))).interaction(mouse::Interaction::Pointer).on_press(Message::Link(link.into())).into()
+}
+
+/// The card of a web page.
+fn website<'a>(link: &'a str, page: &'a Page, media: &'a Media) -> Element<'a, Message> {
+    let site = row![icon(GLOBE, 14.0, ZINC_400), text(&page.site).size(11).font(MEDIUM).color(ZINC_400).wrapping(WRAP)].spacing(6).align_y(Center);
+    let mut content = column![site].spacing(8);
+    if !page.title.is_empty() {
+        let title = text(&page.title).font(SEMIBOLD).color(INDIGO_400).line_height(LINE).wrapping(WRAP);
+        content = content.push(mouse_area(title).interaction(mouse::Interaction::Pointer).on_press(Message::Link(link.into())));
+    }
+    if !page.description.is_empty() {
+        let line = 19.0;
+        let description = text(&page.description).size(12).color(ZINC_300).line_height(text::LineHeight::Absolute(line.into())).wrapping(WRAP);
+        content = content.push(container(description).max_height(3.0 * line).clip(true));
+    }
+    if let Some(image) = &page.image {
+        content = content.extend(attached(image, media, 220.0, |picture| zoomable(picture, image)));
+    }
+    let content = container(content).padding(14).width(Fill);
+    let mark = container(space()).width(4).height(Fill).style(|_| container::background(INDIGO).border(border::rounded(border::left(6))));
+    let style = |_: &Theme| container::background(SIDE).border(border::rounded(6).width(1).color(BORDER));
+    container(stack![container(content).padding(padding::left(4)), mark]).max_width(media::PREVIEW.width).style(style).into()
+}
+
+/// The picture of a card, at most this high.
+fn attached<'a>(image: &str, media: &'a Media, height: f32, dress: impl Fn(Element<'a, Message>) -> Element<'a, Message>) -> Option<Element<'a, Message>> {
+    let state = media.get(image);
+    let picture = match state {
+        Some(State::Ready(Content::Picture(picture))) => dress(container(Show(picture)).max_height(height).into()),
+        Some(State::Ready(_)) => return None,
+        Some(State::Dropped(size)) => space().width(size.width).height(size.height.min(height)).into(),
+        _ => space().width(1).height(120).into(),
+    };
+    Some(when_seen(picture, image.to_string(), state))
+}
+
+/// A tweet, much like X shows it on other sites.
+fn tweet_card<'a>(link: &'a str, tweet: &'a Tweet, media: &'a Media) -> Element<'a, Message> {
+    let opens = |content: Element<'a, Message>| mouse_area(content).interaction(mouse::Interaction::Pointer).on_press(Message::Link(link.into())).into();
+    let avatar = tweet.avatar.as_ref().and_then(|avatar| match media.get(avatar) {
+        Some(State::Ready(Content::Picture(picture))) => Some(when_seen(Show(picture), avatar.clone(), media.get(avatar))),
+        Some(State::Ready(_)) => None,
+        state => Some(when_seen(space().width(AVATAR).height(AVATAR), avatar.clone(), state)),
+    });
+    let author = column![
+        text(&tweet.name).font(BOLD).color(ZINC_100).wrapping(WRAP),
+        text(format!("@{}", tweet.handle)).size(12).color(ZINC_400).wrapping(WRAP),
+    ];
+    let header = row![].push(avatar).push(author.width(Fill)).push(icon(X_LOGO, 18.0, ZINC_100)).spacing(10);
+    let mut content = column![opens(header.into())].spacing(10);
+    if !tweet.text.is_empty() {
+        content = content.push(opens(text(&tweet.text).color(ZINC_200).line_height(LINE).wrapping(WRAP).into()));
+    }
+    if let Some(image) = &tweet.image {
+        content = content.extend(attached(image, media, media::PREVIEW.height, |picture| {
+            if !tweet.is_video {
+                return zoomable(picture, image);
+            }
+            let play = container(icon(PLAY_SOLID, 22.0, Color::WHITE)).center(52);
+            let play = play.style(|_| container::background(color!(0x1d9bf0)).border(border::rounded(26).width(3).color(Color::WHITE)));
+            opens(stack![picture, container(play).center(Fill)].into())
+        }));
+    }
+    let count = |image, color, count| row![icon(image, 14.0, color), text(short_count(count)).size(12).font(MEDIUM).color(ZINC_400)].spacing(6).align_y(Center);
+    let time = chrono::DateTime::from_timestamp(tweet.time, 0).map(|time| time.with_timezone(&chrono::Local).format("%Y-%m-%d %H:%M:%S").to_string());
+    let footer = row![
+        text(long_time(&time.unwrap_or_default(), *POLISH)).size(12).color(ZINC_400).width(Fill),
+        count(HEART, ROSE, tweet.likes),
+        count(REPLIES, color!(0x1d9bf0), tweet.replies),
+    ];
+    let content = container(content.push(footer.spacing(14).align_y(Center))).padding(14).width(Fill);
+    let style = |_: &Theme| container::background(SIDE).border(border::rounded(12).width(1).color(ZINC_700));
+    content.max_width(media::PREVIEW.width).style(style).into()
+}
+
+/// `33675` as `33.7K`.
+fn short_count(count: u64) -> String {
+    let (unit, name) = if count < 1000 { return count.to_string() } else if count < 1_000_000 { (1000, "K") } else { (1_000_000, "M") };
+    let tenths = (count + unit / 20) / (unit / 10);
+    if tenths % 10 == 0 || tenths >= 1000 { format!("{}{name}", tenths / 10) } else { format!("{}.{}{name}", tenths / 10, tenths % 10) }
+}
+
+/// Makes an image open in full size.
+fn zoomable<'a>(image: impl Into<Element<'a, Message>>, link: &str) -> Element<'a, Message> {
+    mouse_area(image).interaction(mouse::Interaction::ZoomIn).on_press(Message::View(link.into())).into()
+}
+
+impl Viewer {
+    fn view(&self) -> Element<'_, Message> {
+        let action = |image, label, message| {
+            let button = button(icon(image, 16.0, ZINC_100)).padding(9).style(flat(Some(ZINC_700), 17.0)).on_press(message);
+            tooltip(button, tip_box(label), tooltip::Position::Bottom)
+        };
+        let saved = text(self.saved.as_deref().unwrap_or_default()).size(12).color(ZINC_300).wrapping(WRAP);
+        let actions = row![
+            container(saved).width(Fill),
+            action(DOWNLOAD, t("Save image", "Zapisz obraz"), Message::SaveImage),
+            action(COPY, t("Copy link", "Kopiuj link do obrazu"), Message::CopyLink),
+            action(EXTERNAL, t("Open in browser", "Otwórz w przeglądarce"), Message::Link(self.url.clone())),
+            action(X, t("Close", "Zamknij"), Message::Cancel),
+        ];
+        let content: Element<'_, Message> = match &self.content {
+            Some(Content::Picture(picture)) => opaque(Show(picture)),
+            Some(_) => text(t("Failed to load image", "Nie udało się wczytać obrazu")).color(ZINC_300).into(),
+            None => text(t("Loading…", "Wczytywanie…")).color(ZINC_300).into(),
+        };
+        let content = column![actions.spacing(8).align_y(Center), container(content).center(Fill)].spacing(12);
+        let backdrop = container(content).padding(16).width(Fill).height(Fill).style(|_| container::background(Color::BLACK.scale_alpha(0.9)));
+        opaque(mouse_area(backdrop).on_press(Message::Cancel))
+    }
 }
 
 /// The start of a conversation.
@@ -922,6 +1543,17 @@ fn secondary(label: &str) -> button::Button<'_, Message> {
     button(text(label).font(MEDIUM)).padding([9, 16]).style(filled(ZINC_700, ZINC_100))
 }
 
+/// A dark button with a frame.
+fn outlined(_: &Theme, status: button::Status) -> button::Style {
+    let hovered = matches!(status, button::Status::Hovered | button::Status::Pressed);
+    button::Style {
+        background: Some(RAIL.into()),
+        text_color: ZINC_200,
+        border: border::rounded(8).width(1).color(if hovered { INDIGO_400 } else { ZINC_700 }),
+        ..button::Style::default()
+    }
+}
+
 fn cancel<'a>() -> button::Button<'a, Message> {
     secondary(t("Cancel", "Anuluj")).on_press(Message::Cancel)
 }
@@ -981,6 +1613,11 @@ mod tests {
     }
 
     #[test]
+    fn large_counts_are_short() {
+        assert_eq!([7, 999, 1000, 2389, 33_675, 324_000, 5_087_367].map(short_count), ["7", "999", "1K", "2.4K", "33.7K", "324K", "5.1M"]);
+    }
+
+    #[test]
     fn system_lines_are_translated_only_when_recognised() {
         let polish = |text| system_text(text, true);
         assert_eq!(polish("bob has joined"), "bob dołączył do kanału");
@@ -989,6 +1626,19 @@ mod tests {
         assert_eq!(polish("bob set mode: #a +o al"), "bob ustawia tryb: #a +o al");
         assert_eq!(polish("Welcome to the network"), "Welcome to the network");
         assert_eq!(system_text("bob has joined", false), "bob has joined");
+    }
+
+    #[test]
+    fn notifications_name_the_sender_and_then_count() {
+        let mut alert = Alert { chat: "#luna".into(), sender: "ala".into(), text: "hej\u{7} me".into(), mention: true };
+        let title = |alert: &Alert, count| popup_text_in(alert, count, true).0;
+        assert_eq!(popup_text_in(&alert, 1, true), ("ala (#luna)".into(), "hej me".into()));
+        assert_eq!(popup_text_in(&alert, 3, false), ("#luna (3 new messages)".into(), "ala: hej me".into()));
+        assert_eq!(title(&alert, 22), "#luna (22 nowe wiadomości)");
+        assert_eq!(title(&alert, 12), "#luna (12 nowych wiadomości)");
+        assert_eq!(title(&alert, 5), "#luna (5 nowych wiadomości)");
+        alert.chat = "ala".into();
+        assert_eq!(title(&alert, 1), "ala (Prywatna wiadomość)");
     }
 
     #[test]

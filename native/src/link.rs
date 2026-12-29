@@ -7,13 +7,7 @@ pub fn split_links(text: &str) -> Vec<(bool, &str)> {
     let (mut plain, mut from) = (0, 0);
     while let Some(start) = lower[from..].find("http").map(|index| from + index) {
         from = start + 4;
-        let Some(scheme) = ["http://", "https://"].into_iter().find(|scheme| lower[start..].starts_with(scheme)) else { continue };
-        let rest = &text[start..];
-        let end = rest.find(|c: char| c.is_whitespace() || c.is_control() || "<>\"".contains(c)).unwrap_or(rest.len());
-        let link = without_punctuation(&rest[..end]);
-        if link.len() <= scheme.len() {
-            continue;
-        }
+        let Some(link) = link_at(&text[start..]) else { continue };
         if plain < start {
             parts.push((false, &text[plain..start]));
         }
@@ -25,6 +19,15 @@ pub fn split_links(text: &str) -> Vec<(bool, &str)> {
         parts.push((false, &text[plain..]));
     }
     parts
+}
+
+/// The link a text starts with.
+pub fn link_at(text: &str) -> Option<&str> {
+    let starts = |scheme: &&str| text.get(..scheme.len()).is_some_and(|start| start.eq_ignore_ascii_case(scheme));
+    let scheme = ["http://", "https://"].into_iter().find(starts)?;
+    let end = text.find(|c: char| c.is_whitespace() || c.is_control() || "<>\"".contains(c)).unwrap_or(text.len());
+    let link = without_punctuation(&text[..end]);
+    (link.len() > scheme.len()).then_some(link)
 }
 
 /// The full stop or bracket after a link belongs to the sentence, unless the bracket was opened in the link.
@@ -59,7 +62,7 @@ pub fn is_suspicious(host: &str) -> bool {
     host.starts_with('[') || host.contains("xn--") || !host.is_ascii() || host.chars().all(|c| c.is_ascii_digit() || c == '.')
 }
 
-/// Opens a link in the default browser. Only links found by `split_links` get here, so other schemes cannot.
+/// Opens a link in the default browser. The callers let only http and https through.
 pub fn open(link: &str) -> std::io::Result<()> {
     let mut command = if cfg!(windows) {
         let mut command = std::process::Command::new("rundll32");

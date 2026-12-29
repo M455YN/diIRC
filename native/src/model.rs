@@ -1,11 +1,15 @@
 //! Chat state, independent of the UI: IRC messages go in, buffers come out.
 
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
+use std::hash::{DefaultHasher, Hash, Hasher};
 
-use chrono::{DateTime, Local, TimeDelta};
-use irc::proto::{ChannelMode, Command, Message, Mode, Response};
+use chrono::{DateTime, Local, NaiveTime, TimeDelta};
+use irc::proto::{ChannelMode, Command, Message, Mode, Prefix, Response};
 
+use crate::alerts::Alert;
+use crate::markdown::NEWLINE;
 use crate::history::{Entry, History, SYSTEM};
+use crate::servers::Names;
 use crate::view::t;
 
 /// Lines kept in memory per conversation; "Show older" adds as many again.
@@ -30,7 +34,7 @@ pub struct Line {
 impl Line {
     fn new(entry: Entry, me: &str) -> Self {
         let action = entry.text.strip_prefix("\u{1}ACTION ").map(|text| text.trim_end_matches('\u{1}'));
-        let text = strip_irc_codes(action.unwrap_or(&entry.text));
+        let text = strip_irc_codes(action.unwrap_or(&entry.text)).replace(NEWLINE, "\n");
         let from_other = entry.sender != SYSTEM && !entry.sender.eq_ignore_ascii_case(me);
         Self {
             action: action.is_some(),
@@ -63,12 +67,24 @@ pub struct Buffer {
 pub struct Model {
     pub nick: String,
     pub active: String,
-    /// Whether this server is the one on screen; if not, its active conversation collects unread messages too.
+    /// Whether this server is on screen and the window is in use; if not, its active conversation collects unread messages too.
     pub visible: bool,
     /// Keyed by the lowercase channel or nick.
     pub buffers: BTreeMap<String, Buffer>,
     /// The last problem with reading or writing the history.
     pub history_error: Option<String>,
+    /// A message to notify about, taken by the app after every line from the server.
+    pub alert: Option<Alert>,
+    /// Whether messages of old bouncers start with their time.
+    pub znc_times: bool,
+    /// The length of our own `user@host`, which the server puts before every message.
+    mask: usize,
+    /// The message of the day.
+    pub motd: Vec<String>,
+    /// Lowercase nick -> (username, real name), as far as they are known.
+    people: HashMap<String, (String, String)>,
+    /// Lowercase channels whose people the app asked about. The answers are not shown.
+    asked: HashSet<String>,
     history: History,
 }
 
@@ -80,10 +96,50 @@ impl Model {
             visible: true,
             buffers: BTreeMap::new(),
             history_error: None,
+            alert: None,
+            znc_times: false,
+            // The longest one, until the server shows the real one.
+            mask: 10 + 1 + 63,
+            motd: Vec::new(),
+            people: HashMap::new(),
+            asked: HashSet::new(),
             history,
         };
         model.buffer(SERVER).name = server.to_string();
         model
+    }
+
+    /// How many bytes a message to `target` can have: a line has 512 with everything around it.
+    pub fn room(&self, target: &str) -> usize {
+        512usize.saturating_sub(":! PRIVMSG  :\r\n".len() + self.nick.len() + self.mask + target.len())
+    }
+
+    /// What to call someone in the chat; the nick when nothing else is known.
+    pub fn display_name<'a>(&'a self, nick: &'a str, names: Names) -> &'a str {
+        let Some((username, real_name)) = self.people.get(&nick.to_lowercase()) else { return nick };
+        let name = match names {
+            Names::Nick => nick,
+            Names::RealName => real_name,
+            Names::Username => username,
+        };
+        if name.is_empty() { nick } else { name }
+    }
+
+    /// Differs when the message of the day differs.
+    pub fn motd_fingerprint(&self) -> u64 {
+        let mut hasher = DefaultHasher::new();
+        self.motd.hash(&mut hasher);
+        hasher.finish()
+    }
+
+    /// Forgets the old connection: the server will answer from the start.
+    pub fn connecting(&mut self) {
+        self.asked.clear();
+    }
+
+    /// Notes that a WHO for this channel is being sent by the app itself.
+    pub fn asks_about(&mut self, channel: &str) {
+        self.asked.insert(channel.to_lowercase());
     }
 
     /// The conversation with this name, created with its history when it is not open yet.
@@ -212,9 +268,13 @@ impl Model {
         let from_other = line.nick.as_ref().is_some_and(|nick| !nick.eq_ignore_ascii_case(&self.nick));
         let is_active = self.visible && self.active == target.to_lowercase();
         let buffer = self.buffer(target);
+        let mut alert = None;
         if from_other && !is_active {
             buffer.unread += 1;
             buffer.mentioned |= line.mention;
+            if let (Some(sender), true) = (&line.nick, target != SERVER) {
+                alert = Some(Alert { chat: buffer.name.clone(), sender: sender.clone(), text: line.text.clone(), mention: line.mention });
+            }
         }
         if buffer.unread > 0 || buffer.fresh > 0 {
             buffer.fresh += 1;
@@ -224,20 +284,35 @@ impl Model {
             buffer.first += 1;
         }
         buffer.lines.push_back(line);
+        self.alert = alert.or(self.alert.take());
     }
 
     /// Feeds in one message from the server. The system lines are worded as in the logs of the Tauri client.
-    pub fn receive(&mut self, message: Message) {
+    pub fn receive(&mut self, mut message: Message) {
         let time = message
             .tags
             .iter()
             .flatten()
             .find(|tag| tag.0 == "time")
             .and_then(|tag| DateTime::parse_from_rfc3339(tag.1.as_deref()?).ok())
-            .map_or_else(Local::now, |time| time.with_timezone(&Local));
+            .map(|time| time.with_timezone(&Local));
+        let time = match (time, &mut message.command) {
+            (None, Command::PRIVMSG(_, text) | Command::NOTICE(_, text)) if self.znc_times => take_time(text),
+            (time, _) => time,
+        };
+        let time = time.unwrap_or_else(Local::now);
         let source = message.source_nickname().map(str::to_string);
+        let username = match &message.prefix {
+            Some(Prefix::Nickname(_, username, _)) => username.trim_start_matches('~').to_string(),
+            _ => String::new(),
+        };
         let from = source.clone().unwrap_or_default();
         let is_me = from.eq_ignore_ascii_case(&self.nick);
+        if let (true, Some(Prefix::Nickname(_, username, host))) = (is_me, &message.prefix) {
+            if !host.is_empty() {
+                self.mask = username.len() + 1 + host.len();
+            }
+        }
 
         match message.command {
             Command::PRIVMSG(ref target, ref text) | Command::NOTICE(ref target, ref text) => {
@@ -256,7 +331,12 @@ impl Model {
                     self.push(buffer, time, source, text.clone());
                 }
             }
-            Command::JOIN(channel, _, _) => {
+            Command::JOIN(channel, _, real_name) => {
+                let known = self.people.entry(from.to_lowercase()).or_default();
+                // Someone else may use a nick that was seen before.
+                if real_name.is_some() || known.0 != username {
+                    *known = (username, real_name.map(|name| strip_irc_codes(name.trim())).unwrap_or_default());
+                }
                 if is_me {
                     // After a reconnect the channel is already there: keep the one being read open.
                     if !self.buffers.contains_key(&channel.to_lowercase()) {
@@ -283,6 +363,7 @@ impl Model {
                 self.push(&channel, time, None, with_reason(format!("{user} was kicked from {channel} by {from}"), reason));
             }
             Command::QUIT(reason) => {
+                self.people.remove(&from.to_lowercase());
                 let text = with_reason(format!("{from} has quit"), reason);
                 for channel in self.channels_with(&from) {
                     self.buffer(&channel).members.remove(&from.to_lowercase());
@@ -292,6 +373,9 @@ impl Model {
             Command::NICK(new) => {
                 if is_me {
                     self.nick = new.clone();
+                }
+                if let Some(known) = self.people.remove(&from.to_lowercase()) {
+                    self.people.insert(new.to_lowercase(), known);
                 }
                 for channel in self.channels_with(&from) {
                     let members = &mut self.buffer(&channel).members;
@@ -330,7 +414,23 @@ impl Model {
                 }
             }
             Command::Response(Response::RPL_ENDOFNAMES | Response::RPL_TOPICWHOTIME, _) => {}
-            Command::Response(_, args) => {
+            Command::Response(Response::RPL_WHOREPLY, args) if args.len() > 7 => {
+                let real_name = args[7].split_once(' ').map_or("", |(_, name)| name.trim());
+                self.people.insert(args[5].to_lowercase(), (args[2].trim_start_matches('~').to_string(), strip_irc_codes(real_name)));
+                if !self.asked.contains(&args[1].to_lowercase()) {
+                    self.push(SERVER, time, None, args[1..].join(" "));
+                }
+            }
+            Command::Response(Response::RPL_ENDOFWHO, args) if args.get(1).is_some_and(|name| self.asked.remove(&name.to_lowercase())) => {}
+            Command::Response(reply, args) => {
+                match reply {
+                    Response::RPL_MOTDSTART => self.motd.clear(),
+                    Response::RPL_MOTD => {
+                        let line = strip_irc_codes(args.last().map_or("", String::as_str));
+                        self.motd.push(line.strip_prefix("- ").or(line.strip_prefix('-')).unwrap_or(&line).to_string());
+                    }
+                    _ => {}
+                }
                 self.push(SERVER, time, None, args.get(1..).unwrap_or_default().join(" "));
             }
             Command::ERROR(text) => self.push(SERVER, time, None, text),
@@ -400,6 +500,20 @@ pub fn split_message(text: &str, max: usize) -> Vec<&str> {
         parts.push(rest);
     }
     parts
+}
+
+/// Takes `[12:34:56] ` from the start of a message, which old bouncers add in their own time.
+fn take_time(text: &mut String) -> Option<DateTime<Local>> {
+    let (time, rest) = text.strip_prefix('[')?.split_once(']')?;
+    let format = match time.len() {
+        5 => "%H:%M",
+        8 => "%H:%M:%S",
+        _ => return None,
+    };
+    let time = Local::now().date_naive().and_time(NaiveTime::parse_from_str(time, format).ok()?).and_local_timezone(Local).earliest()?;
+    *text = rest.trim_start().to_string();
+    // What seems to come from later today is from yesterday.
+    Some(if time > Local::now() { time - TimeDelta::days(1) } else { time })
 }
 
 fn format_time(time: DateTime<Local>) -> String {
@@ -577,6 +691,63 @@ mod tests {
         assert_eq!((model.buffers["#chan"].unread, model.buffers["#chan"].fresh), (0, 2));
         model.open(SERVER);
         assert_eq!(model.buffers["#chan"].fresh, 0);
+    }
+
+    #[test]
+    fn only_messages_of_others_that_are_not_being_read_notify() {
+        let dir = Dir::new();
+        let mut model = model(&dir, &JOINED);
+        let alert = |model: &mut Model, line: &str| {
+            model.receive(line.parse().unwrap());
+            model.alert.take().map(|alert| (alert.chat, alert.sender, alert.mention))
+        };
+        assert_eq!(alert(&mut model, ":bob!u@h PRIVMSG #chan :hi me\r\n"), None, "on screen");
+        assert_eq!(alert(&mut model, ":bob!u@h PRIVMSG me :psst\r\n"), Some(("bob".into(), "bob".into(), false)));
+        model.visible = false;
+        assert_eq!(alert(&mut model, ":bob!u@h PRIVMSG #chan :hi me\r\n"), Some(("#Chan".into(), "bob".into(), true)));
+        assert_eq!(alert(&mut model, ":me!u@h PRIVMSG #chan :from my phone\r\n"), None);
+        assert_eq!(alert(&mut model, ":eve!u@h JOIN #chan\r\n"), None);
+        assert_eq!(alert(&mut model, ":srv NOTICE me :hello\r\n"), None);
+    }
+
+    #[test]
+    fn people_have_other_names_once_the_server_tells() {
+        let dir = Dir::new();
+        let mut model = model(&dir, &JOINED);
+        let receive = |model: &mut Model, line: &str| model.receive(format!("{line}\r\n").parse().unwrap());
+        model.asks_about("#Chan");
+        let lines = model.buffers[SERVER].lines.len();
+        receive(&mut model, ":srv.test 352 me #chan ~ally host srv alice H@ :0 Alice Kowalska");
+        receive(&mut model, ":srv.test 315 me #chan :End of /WHO list");
+        assert_eq!(model.buffers[SERVER].lines.len(), lines, "asked by the app");
+        let names = |model: &Model, nick| [Names::Nick, Names::RealName, Names::Username].map(|names| model.display_name(nick, names).to_string());
+        assert_eq!(names(&model, "Alice"), ["Alice", "Alice Kowalska", "ally"]);
+        assert_eq!(names(&model, "bob"), ["bob"; 3]);
+        receive(&mut model, ":alice!~ally@h NICK :al");
+        assert_eq!(names(&model, "al")[1], "Alice Kowalska");
+        receive(&mut model, ":al!~ally@h QUIT :bye");
+        receive(&mut model, ":al!eve@h JOIN #chan * :Eve");
+        assert_eq!(names(&model, "al"), ["al", "Eve", "eve"], "someone else with that nick");
+        receive(&mut model, ":srv.test 352 me #other u h srv x H :0 X");
+        assert_eq!(model.buffers[SERVER].lines.len(), lines + 1, "asked by the user");
+    }
+
+    #[test]
+    fn the_message_of_the_day_is_kept_and_old_bouncers_tell_the_time() {
+        let dir = Dir::new();
+        let mut model = model(&dir, &[":s 375 me :- s -", ":s 372 me :- \u{2}Hello", ":s 372 me :-   art", ":s 376 me :End"]);
+        assert_eq!(model.motd, ["Hello", "  art"]);
+
+        let last = |model: &mut Model, text: &str| {
+            model.receive(format!(":al!u@h PRIVMSG #c :{text}\r\n").parse().unwrap());
+            let line = model.buffers["#c"].lines.back().unwrap();
+            (line.time[11..].to_string(), line.text.clone())
+        };
+        assert_eq!(last(&mut model, "[00:00:01] hi").1, "[00:00:01] hi");
+        model.znc_times = true;
+        assert_eq!(last(&mut model, "[00:00:01] hi"), ("00:00:01".into(), "hi".into()));
+        assert_eq!(last(&mut model, "[25:00] no").1, "[25:00] no");
+        assert_eq!(last(&mut model, "[ok] no").1, "[ok] no");
     }
 
     #[test]

@@ -50,8 +50,8 @@ pub fn selected() -> Task<String> {
         }
 
         fn finish(&self) -> Outcome<String> {
-            // Thin spaces only make room around mentions.
-            Outcome::Some(self.0.join("\n").replace('\u{2009}', ""))
+            // Thin and invisible spaces are not part of the message.
+            Outcome::Some(self.0.join("\n").replace(['\u{2009}', '\u{200b}'], ""))
         }
     }
 
@@ -145,9 +145,11 @@ impl<Message> Widget<Message, Theme, Renderer> for ChatText<'_, Message> {
                     renderer.fill_quad(quad, highlight.background);
                 }
             }
-            if state.hovered_link == Some(index) {
+            let lines = [(state.hovered_link == Some(index) || span.underline, 1.0), (span.strikethrough, 0.6)];
+            for (_, at) in lines.into_iter().filter(|line| line.0) {
                 for area in state.paragraph.span_bounds(index) {
-                    let line = Rectangle { y: area.y + area.height - 4.0, height: 1.0, ..area };
+                    let y = if at == 1.0 { area.height - 4.0 } else { (area.height * at).round() };
+                    let line = Rectangle { y: area.y + y, height: 1.0, ..area };
                     renderer.fill_quad(renderer::Quad { bounds: line + origin, ..Default::default() }, span.color.unwrap_or(self.color));
                 }
             }

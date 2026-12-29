@@ -1,4 +1,5 @@
-//! What is saved in the data folder: the servers in `servers.json` and the sites links open without asking in `trusted-sites.json`.
+//! What is saved in the data folder: the servers in `servers.json`, the settings of the client in `client.json`
+//! and the sites links open without asking in `trusted-sites.json`.
 
 use std::collections::BTreeSet;
 use std::io::{self, Write};
@@ -6,25 +7,163 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
+use crate::commands::Custom;
+
 const TRUSTED: &str = "trusted-sites.json";
 
+const CLIENT: &str = "client.json";
+
+/// Fields missing in an older file get their default value.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct Server {
     /// Also the name of the folder with this server's history.
     pub id: String,
+    /// Shown instead of the host, when there is one.
+    pub name: String,
+    /// A small square PNG in base64.
+    pub logo: Option<String>,
     pub host: String,
     pub port: u16,
     pub tls: bool,
     pub nick: String,
-    #[serde(default)]
+    /// Tried in this order when the nick is taken.
+    pub other_nicks: Vec<String>,
     pub password: String,
-    #[serde(default)]
+    /// The nick is used when these two are empty.
+    pub username: String,
+    pub real_name: String,
     pub channels: Vec<String>,
     /// Folder with the history of the Tauri client, inside its `logs` folder.
-    #[serde(default)]
     pub luna_logs: Option<String>,
     /// Whether to connect when the app starts.
     pub connect: bool,
+    /// Whether to connect again after the connection is lost.
+    pub reconnect: bool,
+    /// Whether messages of old bouncers start with their time.
+    pub znc_times: bool,
+    /// Commands run after connecting, one per line.
+    pub startup: String,
+    /// What is None in these three comes from the settings of the client.
+    pub motd: Option<Motd>,
+    pub names: Option<Names>,
+    pub fold_images: Option<bool>,
+    /// Fingerprint of the message of the day that was shown last.
+    pub motd_seen: Option<u64>,
+    pub commands: Vec<Custom>,
+}
+
+impl Default for Server {
+    fn default() -> Self {
+        Self {
+            id: String::new(),
+            name: String::new(),
+            logo: None,
+            host: "127.0.0.1".into(),
+            port: 6667,
+            tls: false,
+            nick: "User".into(),
+            other_nicks: Vec::new(),
+            password: String::new(),
+            username: String::new(),
+            real_name: String::new(),
+            channels: Vec::new(),
+            luna_logs: None,
+            connect: true,
+            reconnect: true,
+            znc_times: false,
+            startup: String::new(),
+            motd: None,
+            names: None,
+            fold_images: None,
+            motd_seen: None,
+            commands: Vec::new(),
+        }
+    }
+}
+
+impl Server {
+    pub fn title(&self) -> &str {
+        if self.name.is_empty() { &self.host } else { &self.name }
+    }
+
+    /// Whether a connection made with the other settings is still right.
+    pub fn same_connection(&self, other: &Self) -> bool {
+        let key = |server: &Self| {
+            let Self { host, port, tls, nick, other_nicks, password, username, real_name, .. } = server.clone();
+            (host, port, tls, nick, other_nicks, password, username, real_name)
+        };
+        key(self) == key(other)
+    }
+}
+
+/// When to show the message of the day.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub enum Motd {
+    Changed,
+    Always,
+    Never,
+}
+
+/// What people are called in the chat.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub enum Names {
+    Nick,
+    RealName,
+    Username,
+}
+
+/// Settings of the client, for all servers.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Client {
+    /// Whether links show what is behind them, which tells their sites the address of this computer.
+    pub previews: bool,
+    pub motd: Motd,
+    pub names: Names,
+    pub fold_images: bool,
+    pub uploads: Uploads,
+}
+
+/// Where attached files are sent.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Uploads {
+    pub to: Host,
+    /// How long Litterbox keeps a file.
+    pub hours: u8,
+    /// The address of a Pomf server; empty for pomf.cat.
+    pub pomf: String,
+}
+
+impl Default for Uploads {
+    fn default() -> Self {
+        Self { to: Host::Litterbox, hours: 24, pomf: String::new() }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Host {
+    Disabled,
+    Litterbox,
+    Pomf,
+}
+
+impl Default for Client {
+    fn default() -> Self {
+        Self { previews: true, motd: Motd::Changed, names: Names::Nick, fold_images: false, uploads: Uploads::default() }
+    }
+}
+
+/// An unreadable file only brings back the default settings.
+pub fn load_client(dir: &Path) -> Client {
+    let json = std::fs::read_to_string(dir.join(CLIENT)).unwrap_or_default();
+    serde_json::from_str(&json).unwrap_or_default()
+}
+
+pub fn save_client(dir: &Path, client: &Client) -> io::Result<()> {
+    write(dir, CLIENT, &serde_json::to_vec_pretty(client)?)
 }
 
 /// Parent of all data folders. `LUNA_NATIVE_DATA` replaces it in tests, away from the real data.
@@ -70,7 +209,7 @@ pub fn save_trusted(dir: &Path, hosts: &BTreeSet<String>) -> io::Result<()> {
     write(dir, TRUSTED, &serde_json::to_vec_pretty(hosts)?)
 }
 
-fn write(dir: &Path, name: &str, content: &[u8]) -> io::Result<()> {
+pub fn write(dir: &Path, name: &str, content: &[u8]) -> io::Result<()> {
     std::fs::create_dir_all(dir)?;
     let temporary = dir.join(format!("{name}.tmp"));
     let mut options = std::fs::OpenOptions::new();
@@ -95,14 +234,11 @@ mod tests {
         assert_eq!(load(&dir), (vec![], None));
         let server = Server {
             id: "1".into(),
-            host: "irc.test".into(),
-            port: 6697,
-            tls: true,
-            nick: "me".into(),
             password: "zażółć".into(),
             channels: vec!["#a".into()],
-            luna_logs: None,
-            connect: true,
+            motd: Some(Motd::Never),
+            commands: crate::commands::parse(r#"{"trigger":"a","message":"b"}"#).unwrap(),
+            ..Server::default()
         };
         save(&dir, &[server.clone()]).unwrap();
         save(&dir, &[server.clone()]).unwrap();
@@ -112,6 +248,17 @@ mod tests {
         let trusted = BTreeSet::from(["a.pl".to_string()]);
         save_trusted(&dir, &trusted).unwrap();
         assert_eq!(load_trusted(&dir), trusted);
+
+        assert_eq!(load_client(&dir), Client::default());
+        let client = Client { previews: false, names: Names::RealName, ..Client::default() };
+        save_client(&dir, &client).unwrap();
+        assert_eq!(load_client(&dir), client);
+
+        // Written by an earlier version.
+        let old = r#"[{"id":"1","host":"h","port":1,"tls":true,"nick":"me","password":"","channels":[],"luna_logs":null,"previews":true,"connect":false}]"#;
+        std::fs::write(dir.join("servers.json"), old).unwrap();
+        let (servers, error) = load(&dir);
+        assert_eq!((servers[0].title(), servers[0].tls, servers[0].connect, servers[0].reconnect, error), ("h", true, false, true, None));
 
         std::fs::write(dir.join("servers.json"), "{oops").unwrap();
         assert!(load(&dir).1.is_some());

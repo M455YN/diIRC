@@ -91,7 +91,7 @@ try {
   if (& git ls-remote --tags origin "refs/tags/$tag") { Fail "Tag $tag already exists on origin." }
 
   Write-Host "Releasing $current -> $Version on '$ReleaseBranch'..." -ForegroundColor Cyan
-  & npx --yes bumpp package.json src-tauri/tauri.conf.json src-tauri/Cargo.toml `
+  & npx --yes bumpp package.json src-tauri/tauri.conf.json src-tauri/Cargo.toml native/Cargo.toml `
     --release $Version --yes --commit "chore: release v%s" --tag "v%s" --push
   if ($LASTEXITCODE -ne 0) { throw "bumpp failed (exit $LASTEXITCODE)" }
 

@@ -99,6 +99,60 @@ jobs:
           updaterJsonKeepSignatures: true
           args: ${{ matrix.args }}
 
+  # The client without a webview, added to the same release. It is one file to run, without an installer.
+  # It updates itself from here: native/src/update.rs expects these file names and signatures.
+  build-native:
+    needs: build-tauri
+    permissions:
+      contents: write
+    strategy:
+      fail-fast: false
+      matrix:
+        platform: ['ubuntu-22.04', 'windows-latest']
+    runs-on: ${{ matrix.platform }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: install Rust stable
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Rust cache
+        uses: swatinem/rust-cache@v2
+        with:
+          workspaces: './native -> target'
+          cache-on-failure: true
+          shared-key: 'native-${{ matrix.platform }}'
+
+      - name: install dependencies (ubuntu only)
+        if: matrix.platform == 'ubuntu-22.04'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y pkg-config libxkbcommon-dev libwayland-dev
+
+      - name: Build
+        working-directory: native
+        run: cargo build --release
+
+      - name: Sign and attach to the release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          version=$(jq -r .version src-tauri/tauri.conf.json)
+          if [ "$RUNNER_OS" = Windows ]; then
+            file="luna-native_${version}_x64.exe"
+            cp native/target/release/luna-native.exe "$file"
+          else
+            file="luna-native_${version}_linux_x64"
+            cp native/target/release/luna-native "$file"
+          fi
+          cli=$(jq -r '.packages["node_modules/@tauri-apps/cli"].version' package-lock.json)
+          npx --yes "@tauri-apps/cli@$cli" signer sign "$file"
+          gh release upload "v${version}" "$file" "$file.sig" --clobber --repo "$GITHUB_REPOSITORY"
+
   # Android APK, built with the command line tools only (no Android Studio). The Gradle project is
   # generated on the fly by `tauri android init` (src-tauri/gen/android is gitignored).
   # Signing: set ANDROID_KEYSTORE_BASE64, ANDROID_KEYSTORE_PASSWORD, ANDROID_KEY_ALIAS (and optionally
@@ -236,8 +290,8 @@ jobs:
   # Forks publish only once every platform has been uploaded; the updater reads /releases/latest,
   # which skips drafts and prereleases. The upstream repo keeps its draft for manual review.
   publish-release:
-    needs: [build-tauri, build-android, attach-android]
-    # Publish even when the optional Android build failed, so the desktop updater is never blocked by it.
+    needs: [build-tauri, build-native, build-android, attach-android]
+    # Publish even when the native client or the optional Android build failed, so the desktop updater is never blocked by it.
     if: ${{ !cancelled() && github.repository != 'TheStami/diIRC' && needs.build-tauri.result == 'success' }}
     runs-on: ubuntu-22.04
     permissions:
