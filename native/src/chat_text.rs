@@ -1,7 +1,9 @@
 //! The text of a chat line: can be selected with the mouse, also across lines, and has clickable links.
 
+use std::cell::{Ref, RefCell};
+
 use iced::advanced::graphics::text::{cosmic_text, Paragraph};
-use iced::advanced::text::{Alignment, Difference, Paragraph as _, Renderer as _, Shaping};
+use iced::advanced::text::{Alignment, Paragraph as _, Renderer as _, Shaping};
 use iced::advanced::widget::operation::{Operation, Outcome};
 use iced::advanced::widget::{operate, tree, Tree};
 use iced::advanced::{layout, mouse, renderer, Clipboard, Layout, Renderer as _, Shell, Text, Widget};
@@ -23,7 +25,11 @@ pub struct ChatText<'a, Message> {
 
 #[derive(Default)]
 struct State {
-    paragraph: Paragraph,
+    /// A shaped text takes some 200 bytes per letter, so this is None while the text is out of sight.
+    paragraph: RefCell<Option<Paragraph>>,
+    /// What it is made with, and its size.
+    look: Option<(Size, f32, LineHeight, Font)>,
+    size: Size,
     spans: Vec<Span<'static, String, Font>>,
     text: String,
     /// Where the mouse button went down, also outside of this text.
@@ -32,6 +38,36 @@ struct State {
     selected: Option<(usize, usize)>,
     hovered_link: Option<usize>,
     pressed_link: Option<usize>,
+}
+
+impl State {
+    fn paragraph(&self) -> Ref<'_, Paragraph> {
+        if self.paragraph.borrow().is_none() {
+            let (bounds, size, line_height, font) = self.look.expect("a layout before anything else");
+            let text = Text {
+                content: self.spans.as_slice(),
+                bounds,
+                size: Pixels(size),
+                line_height,
+                font,
+                align_x: Alignment::Default,
+                align_y: alignment::Vertical::Top,
+                shaping: Shaping::Advanced,
+                // Long links must break instead of leaving the window.
+                wrapping: Wrapping::WordOrGlyph,
+            };
+            *self.paragraph.borrow_mut() = Some(Paragraph::with_spans(text));
+        }
+        Ref::map(self.paragraph.borrow(), |paragraph| paragraph.as_ref().expect("made above"))
+    }
+
+    /// Forgets the shaped text when it is far from what is seen.
+    fn rest(&mut self, bounds: Rectangle, viewport: &Rectangle) {
+        let is_near = bounds.y < viewport.y + 2.0 * viewport.height && bounds.y + bounds.height > viewport.y - viewport.height;
+        if !is_near {
+            *self.paragraph.get_mut() = None;
+        }
+    }
 }
 
 /// Collects the selected text of all lines; empty when nothing is selected.
@@ -94,29 +130,18 @@ impl<Message> Widget<Message, Theme, Renderer> for ChatText<'_, Message> {
                 state.hovered_link = None;
                 state.pressed_link = None;
             }
-            fn text<T>(content: T, bounds: Size, size: f32, line_height: LineHeight, font: Font) -> Text<T, Font> {
-                Text {
-                    content,
-                    bounds,
-                    size: Pixels(size),
-                    line_height,
-                    font,
-                    align_x: Alignment::Default,
-                    align_y: alignment::Vertical::Top,
-                    shaping: Shaping::Advanced,
-                    // Long links must break instead of leaving the window.
-                    wrapping: Wrapping::WordOrGlyph,
-                }
+            // The height is left out, since it changes between two layouts of the same text.
+            let bounds = Size::new(limits.max().width, f32::INFINITY);
+            let look = (bounds, self.size, self.line_height, renderer.default_font());
+            if changed || state.look != Some(look) {
+                state.look = Some(look);
+                *state.paragraph.get_mut() = None;
+                let size = state.paragraph().min_bounds();
+                state.size = size;
+                // Shaped again when it is drawn, which most of the list is not.
+                *state.paragraph.get_mut() = None;
             }
-            let (bounds, font) = (limits.max(), renderer.default_font());
-            match state.paragraph.compare(text((), bounds, self.size, self.line_height, font)) {
-                Difference::None if !changed => {}
-                Difference::Bounds if !changed => state.paragraph.resize(bounds),
-                _ => {
-                    state.paragraph = Paragraph::with_spans(text(self.spans.as_slice(), bounds, self.size, self.line_height, font));
-                }
-            }
-            state.paragraph.min_bounds()
+            state.size
         })
     }
 
@@ -135,10 +160,11 @@ impl<Message> Widget<Message, Theme, Renderer> for ChatText<'_, Message> {
             return;
         }
         let state = tree.state.downcast_ref::<State>();
+        let paragraph = state.paragraph();
         let origin = bounds.position() - Point::ORIGIN;
         for (index, span) in self.spans.iter().enumerate() {
             if let Some(highlight) = span.highlight {
-                for area in state.paragraph.span_bounds(index) {
+                for area in paragraph.span_bounds(index) {
                     let position = area.position() - Vector::new(span.padding.left, span.padding.top);
                     let size = area.size() + Size::new(span.padding.x(), span.padding.y());
                     let quad = renderer::Quad { bounds: Rectangle::new(position, size) + origin, border: highlight.border, ..Default::default() };
@@ -147,7 +173,7 @@ impl<Message> Widget<Message, Theme, Renderer> for ChatText<'_, Message> {
             }
             let lines = [(state.hovered_link == Some(index) || span.underline, 1.0), (span.strikethrough, 0.6)];
             for (_, at) in lines.into_iter().filter(|line| line.0) {
-                for area in state.paragraph.span_bounds(index) {
+                for area in paragraph.span_bounds(index) {
                     let y = if at == 1.0 { area.height - 4.0 } else { (area.height * at).round() };
                     let line = Rectangle { y: area.y + y, height: 1.0, ..area };
                     renderer.fill_quad(renderer::Quad { bounds: line + origin, ..Default::default() }, span.color.unwrap_or(self.color));
@@ -155,7 +181,7 @@ impl<Message> Widget<Message, Theme, Renderer> for ChatText<'_, Message> {
             }
         }
         if let Some((start, end)) = state.selected {
-            for run in state.paragraph.buffer().layout_runs() {
+            for run in paragraph.buffer().layout_runs() {
                 let cursor = |index| cosmic_text::Cursor::new(run.line_i, index);
                 if let Some((x, width)) = run.highlight(cursor(start), cursor(end)).filter(|(_, width)| *width > 0.0) {
                     let area = Rectangle { x, y: run.line_top, width, height: run.line_height };
@@ -163,7 +189,7 @@ impl<Message> Widget<Message, Theme, Renderer> for ChatText<'_, Message> {
                 }
             }
         }
-        renderer.fill_paragraph(&state.paragraph, bounds.position(), self.color, *viewport);
+        renderer.fill_paragraph(&paragraph, bounds.position(), self.color, *viewport);
     }
 
     fn operate(&mut self, tree: &mut Tree, layout: Layout<'_>, _renderer: &Renderer, operation: &mut dyn Operation) {
@@ -179,12 +205,15 @@ impl<Message> Widget<Message, Theme, Renderer> for ChatText<'_, Message> {
         _renderer: &Renderer,
         _clipboard: &mut dyn Clipboard,
         shell: &mut Shell<'_, Message>,
-        _viewport: &Rectangle,
+        viewport: &Rectangle,
     ) {
         let state = tree.state.downcast_mut::<State>();
         let bounds = layout.bounds();
+        state.rest(bounds, viewport);
         let link_at = |state: &State| {
-            let span = state.paragraph.hit_span(cursor.position_in(bounds)?)?;
+            // First the place, so that only the text under the pointer is shaped.
+            let place = cursor.position_in(bounds)?;
+            let span = state.paragraph().hit_span(place)?;
             self.spans.get(span)?.link.as_ref().map(|_| span)
         };
         match event {
@@ -199,7 +228,7 @@ impl<Message> Widget<Message, Theme, Renderer> for ChatText<'_, Message> {
             Event::Mouse(mouse::Event::CursorMoved { .. }) => {
                 if let (Some(anchor), Some(position)) = (state.anchor, cursor.position()) {
                     let hit = |point: Point| {
-                        let cursor = state.paragraph.buffer().hit(point.x - bounds.x, point.y - bounds.y);
+                        let cursor = state.paragraph().buffer().hit(point.x - bounds.x, point.y - bounds.y);
                         cursor.map_or(state.text.len(), |cursor| cursor.index)
                     };
                     let moved = state.selected.is_some() || anchor.distance(position) >= DRAG;

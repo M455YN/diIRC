@@ -147,6 +147,28 @@ struct Card {
     bounds: Rectangle,
 }
 
+/// Runs the connections and downloads. Tokio alone starts a thread for every core, which takes memory for nothing.
+struct Workers(tokio::runtime::Runtime);
+
+impl iced::Executor for Workers {
+    fn new() -> std::io::Result<Self> {
+        tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build().map(Self)
+    }
+
+    fn spawn(&self, future: impl std::future::Future<Output = ()> + Send + 'static) {
+        self.0.spawn(future);
+    }
+
+    fn enter<R>(&self, f: impl FnOnce() -> R) -> R {
+        let _guard = self.0.enter();
+        f()
+    }
+
+    fn block_on<T>(&self, future: impl std::future::Future<Output = T>) -> T {
+        self.0.block_on(future)
+    }
+}
+
 fn main() -> iced::Result {
     let result = iced::application(App::new, App::update, App::view)
         .title("Luna IRC (native)")
@@ -158,6 +180,7 @@ fn main() -> iced::Result {
             ..Default::default()
         })
         .subscription(App::subscription)
+        .executor::<Workers>()
         .run();
     // Only now are the connections closed, so the nick is free again.
     if let Some(exe) = update::RESTART.get() {
