@@ -1,0 +1,24 @@
+[package]
+name = "luna-native"
+version = "0.1.0"
+description = "Prototype of Luna IRC with a native Iced interface (no webview)"
+edition = "2021"
+license = "GPL-3.0-or-later"
+
+[dependencies]
+chrono = "0.4"
+dirs = "7"
+futures = "0.3"
+# Same IRC library and TLS setup as src-tauri.
+irc = { version = "1.1.0", default-features = false, features = ["ctcp", "tls-rust", "encoding"] }
+# Software rendering only: on the test machine 28 MB of RAM instead of 137 MB with "wgpu", and a 10x faster start.
+iced = { version = "0.14", default-features = false, features = ["advanced", "tokio", "tiny-skia", "svg", "crisp", "x11", "wayland"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+# Already in the tree through Iced; picks Polish or English.
+sys-locale = "0.3"
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+strip = true
