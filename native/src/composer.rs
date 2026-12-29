@@ -12,6 +12,7 @@ use iced::{task, Task};
 use crate::markdown::{self, Edited, Format, NEWLINE};
 use crate::media::Picture;
 use crate::model::SERVER;
+use crate::reply::Reply;
 use crate::servers::Host;
 use crate::upload::{self, Source};
 use crate::view::t;
@@ -32,6 +33,19 @@ pub struct Composer {
     /// Which of the suggested emoji is chosen; None after Escape.
     pub suggested: Option<usize>,
     pub error: Option<(String, Instant)>,
+    /// The message being answered and its number.
+    pub reply: Option<(i64, Reply)>,
+    completing: Option<Completing>,
+}
+
+/// A nick being completed; the next Tab puts another one in its place.
+struct Completing {
+    start: usize,
+    /// What was typed.
+    typed: String,
+    index: usize,
+    /// The whole text after the last Tab. Any other change ends the completing.
+    text: String,
 }
 
 /// A file that is being sent to a host, or already is there.
@@ -75,6 +89,8 @@ pub enum Compose {
     Thumbnail(u64, Option<Picture>),
     Sent(u64, Result<String, String>),
     Detach(usize),
+    /// Starts to answer the message with this number, or stops.
+    Reply(Option<i64>),
     ForgetError,
 }
 
@@ -189,12 +205,37 @@ impl Composer {
         found.get(self.suggested?).map(|emoji| emoji.text)
     }
 
+    /// Completes the nick before the cursor, or goes on to the next one that fits. `find` looks for nicks by their start.
+    pub fn complete_nick(&mut self, back: bool, find: impl Fn(&str) -> Vec<String>, write: impl Fn(&str) -> String, room: usize) {
+        let (text, selected) = (self.text(), self.selected());
+        let last = self.completing.take().filter(|last| last.text == text && selected.is_empty());
+        let (start, typed) = match &last {
+            Some(last) => (last.start, last.typed.clone()),
+            None => {
+                let start = text[..selected.start].rfind(char::is_whitespace).map_or(0, |at| at + text[at..].chars().next().map_or(0, char::len_utf8));
+                (start, text[start..selected.start].trim_start_matches('@').to_string())
+            }
+        };
+        let nicks = if typed.is_empty() { Vec::new() } else { find(&typed) };
+        if nicks.is_empty() {
+            return;
+        }
+        let index = match last {
+            Some(last) => (last.index + if back { nicks.len() - 1 } else { 1 }) % nicks.len(),
+            None => 0,
+        };
+        let nick = write(&nicks[index]);
+        let end = start + nick.len();
+        self.change(([&text[..start], &nick, text[selected.end..].trim_start_matches(' ')].concat(), end..end), room);
+        self.completing = Some(Completing { start, typed, index, text: self.text() });
+    }
+
     pub fn is_sending(&self) -> bool {
         self.files.iter().any(|file| file.url.is_none())
     }
 
     fn is_empty(&self) -> bool {
-        self.content.is_empty() && self.files.is_empty()
+        self.content.is_empty() && self.files.is_empty() && self.reply.is_none()
     }
 
     /// Closes what is open above the field; false when nothing was.
@@ -202,11 +243,11 @@ impl Composer {
         if self.popup.take().is_some() {
             return true;
         }
-        let suggests = self.suggestion().is_some();
-        if suggests {
+        if self.suggestion().is_some() {
             self.suggested = None;
+            return true;
         }
-        suggests
+        self.reply.take().is_some()
     }
 }
 
@@ -299,6 +340,10 @@ impl App {
             Compose::Detach(index) => {
                 composer.files.remove(index);
             }
+            Compose::Reply(number) => {
+                let session = self.sessions.get(self.active);
+                composer.reply = number.and_then(|number| Some((number, session?.model.answer(number)?)));
+            }
             Compose::ForgetError => {
                 composer.error = composer.error.take().filter(|(_, since)| since.elapsed() < ERROR_TIME);
                 return Task::none();
@@ -365,6 +410,27 @@ mod tests {
 
     fn paste(composer: &mut Composer, text: &str, room: usize) {
         composer.act(Action::Edit(Edit::Paste(Arc::new(text.to_string()))), room);
+    }
+
+    #[test]
+    fn tab_goes_through_the_nicks_that_fit() {
+        let mut composer = Composer::default();
+        let press = |composer: &mut Composer, back| {
+            let find = |start: &str| ["Ala", "Albert", "bob"].iter().filter(|nick| nick.to_lowercase().starts_with(&start.to_lowercase())).map(|nick| nick.to_string()).collect();
+            composer.complete_nick(back, find, |nick| format!("{nick}: "), 400);
+            composer.text()
+        };
+        composer.set_text("żółw @al");
+        assert_eq!(press(&mut composer, false), "żółw Ala: ");
+        assert_eq!(press(&mut composer, false), "żółw Albert: ");
+        assert_eq!(press(&mut composer, false), "żółw Ala: ");
+        assert_eq!(press(&mut composer, true), "żółw Albert: ");
+        composer.set_text("żółw Albert: b");
+        assert_eq!(press(&mut composer, false), "żółw Albert: bob: ");
+        composer.set_text("x ");
+        assert_eq!(press(&mut composer, false), "x ");
+        composer.set_text("zed");
+        assert_eq!(press(&mut composer, false), "zed");
     }
 
     #[test]

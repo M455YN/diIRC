@@ -5,7 +5,7 @@ use std::collections::{HashMap, HashSet};
 use std::io::Cursor;
 use std::net::{IpAddr, SocketAddr};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock, RwLock};
 use std::time::Duration;
 
 use base64::prelude::{Engine, BASE64_STANDARD as BASE64};
@@ -14,7 +14,9 @@ use iced::Size;
 use image::imageops::FilterType;
 use image::{DynamicImage, ImageDecoder, ImageFormat, ImageReader, RgbaImage};
 use reqwest::dns::{Addrs, Name, Resolve, Resolving};
-use reqwest::header::{CONTENT_TYPE, REFERER};
+use reqwest::header::{HeaderMap, HeaderName, HeaderValue, CONTENT_TYPE, REFERER};
+use crate::servers::Header;
+
 use reqwest::{redirect, Client, StatusCode, Url};
 
 /// The largest preview in the chat.
@@ -273,6 +275,50 @@ fn client() -> Client {
     CLIENT.get_or_init(build).clone()
 }
 
+/// Sent to the addresses the user chose.
+static HEADERS: RwLock<Vec<Header>> = RwLock::new(Vec::new());
+
+pub fn use_headers(headers: &[Header]) {
+    *HEADERS.write().unwrap_or_else(|error| error.into_inner()) = headers.to_vec();
+}
+
+/// The headers for an address: the same server, and the same folder or one inside of it.
+fn headers_for(url: &Url, headers: &[Header]) -> HeaderMap {
+    let fits = |header: &&Header| {
+        let Ok(start) = Url::parse(header.url.trim()) else { return false };
+        let path = url.path().strip_prefix(start.path());
+        let is_inside = path.is_some_and(|rest| rest.is_empty() || rest.starts_with('/') || start.path().ends_with('/'));
+        matches!(url.scheme(), "http" | "https") && url.origin() == start.origin() && is_inside
+    };
+    let pairs = headers.iter().filter(fits).filter_map(|header| {
+        let mut value = HeaderValue::from_str(header.value.trim()).ok().filter(|value| !value.is_empty())?;
+        value.set_sensitive(true);
+        Some((HeaderName::from_bytes(header.name.trim().as_bytes()).ok()?, value))
+    });
+    pairs.collect()
+}
+
+/// How to get an address, or None when it is a forbidden one. Servers with a header may be local ones,
+/// as the user entered them, but they cannot pass the header on to another server.
+fn access(url: &Url) -> Option<(Client, HeaderMap)> {
+    static CLIENT: OnceLock<Client> = OnceLock::new();
+    let headers = headers_for(url, &HEADERS.read().unwrap_or_else(|error| error.into_inner()));
+    if headers.is_empty() {
+        return is_allowed(url).then(|| (client(), headers));
+    }
+    let build = || {
+        let redirects = redirect::Policy::custom(|attempt| {
+            if attempt.previous().len() > 5 || attempt.previous()[0].origin() != attempt.url().origin() {
+                attempt.error("a forbidden redirect")
+            } else {
+                attempt.follow()
+            }
+        });
+        Client::builder().user_agent(USER_AGENT).timeout(Duration::from_secs(15)).redirect(redirects).build().expect("a valid HTTP client")
+    };
+    Some((CLIENT.get_or_init(build).clone(), headers))
+}
+
 enum Found {
     Image(Vec<u8>),
     Video,
@@ -280,10 +326,10 @@ enum Found {
     Page(Url, Vec<u8>),
 }
 
-async fn download(client: &Client, url: &str) -> Result<Found, String> {
+async fn download(client: &Client, headers: HeaderMap, url: &str) -> Result<Found, String> {
     static SLOTS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(4);
     let _slot = SLOTS.acquire().await.map_err(|error| error.to_string())?;
-    let mut request = client.get(url);
+    let mut request = client.get(url).headers(headers);
     let mut response = request.try_clone().ok_or("not repeatable")?.send().await.map_err(|error| error.to_string())?;
     if response.status() == StatusCode::FORBIDDEN {
         // The Tauri client gets past protection against embedding the same way.
@@ -317,17 +363,15 @@ async fn download(client: &Client, url: &str) -> Result<Found, String> {
 
 /// Finds out what is behind a link. Pictures are made to fit `max`, for a screen with this scale.
 pub async fn load(url: String, max: Size, scale: f32) -> Content {
-    match Url::parse(&url) {
-        Ok(address) if is_allowed(&address) => {
-            let url = original(&address).map_or(url, String::from);
-            load_with(&client(), url, max, scale).await
-        }
-        _ => Content::Nothing,
+    let Ok(address) = Url::parse(&url).map(|address| original(&address).unwrap_or(address)) else { return Content::Nothing };
+    match access(&address) {
+        Some((client, headers)) => load_with(&client, headers, address.into(), max, scale).await,
+        None => Content::Nothing,
     }
 }
 
-async fn load_with(client: &Client, url: String, max: Size, scale: f32) -> Content {
-    match download(client, &url).await {
+async fn load_with(client: &Client, headers: HeaderMap, url: String, max: Size, scale: f32) -> Content {
+    match download(client, headers, &url).await {
         Ok(Found::Image(bytes)) => {
             let is_thumbnail = url.starts_with(THUMBNAILS);
             let (max, corner) = if url.starts_with(AVATARS) { (Size::new(AVATAR, AVATAR), AVATAR / 2.0) } else { (max, CORNER) };
@@ -385,8 +429,13 @@ pub fn read_logo(path: &Path) -> Option<String> {
     if std::fs::metadata(path).ok()?.len() > MAX_IMAGE_BYTES as u64 {
         return None;
     }
+    logo_from(&std::fs::read(path).ok()?)
+}
+
+/// The same for an image that was already read.
+pub fn logo_from(bytes: &[u8]) -> Option<String> {
     // Twice the largest size it is shown in, for scaled screens.
-    let image = open(&std::fs::read(path).ok()?)?.resize_to_fill(128, 128, FilterType::Lanczos3);
+    let image = open(bytes)?.resize_to_fill(128, 128, FilterType::Lanczos3);
     let mut png = Cursor::new(Vec::new());
     image.write_to(&mut png, ImageFormat::Png).ok()?;
     Some(BASE64.encode(png.into_inner()))
@@ -532,8 +581,9 @@ fn plain(html: &str) -> String {
 
 /// Saves the original image in a folder under its own name and returns where.
 pub async fn save(url: String, folder: PathBuf) -> Result<PathBuf, String> {
-    let address = Url::parse(&url).ok().filter(is_allowed).ok_or("not a public address")?;
-    let Found::Image(bytes) = download(&client(), address.as_str()).await? else { return Err("not an image".into()) };
+    let address = Url::parse(&url).map_err(|error| error.to_string())?;
+    let (client, headers) = access(&address).ok_or("not a public address")?;
+    let Found::Image(bytes) = download(&client, headers, address.as_str()).await? else { return Err("not an image".into()) };
     save_as(&folder, &file_name(&url), &bytes)
 }
 
@@ -558,6 +608,28 @@ fn save_as(folder: &Path, name: &str, bytes: &[u8]) -> Result<PathBuf, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_header_goes_only_to_the_server_and_folder_it_is_for() {
+        let header = |url: &str| Header { url: url.into(), name: "X-Key".into(), value: "secret".into() };
+        let headers = [header("https://img.example/private"), header("oops"), header("")];
+        let sent = |url: &str| headers_for(&Url::parse(url).unwrap(), &headers).len();
+        for url in ["https://img.example/private", "https://img.example/private/a.png", "https://img.example:443/private/a?b"] {
+            assert_eq!(sent(url), 1, "{url}");
+        }
+        for url in [
+            "http://img.example/private/a.png",
+            "https://img.example:8443/private/a.png",
+            "https://img.example.evil.com/private/a.png",
+            "https://img.example@evil.com/private/a.png",
+            "https://img.example/private2/a.png",
+            "https://img.example/private/../a.png",
+        ] {
+            assert_eq!(sent(url), 0, "{url}");
+        }
+        let whole = [header("https://img.example/"), Header { value: " ".into(), ..header("https://img.example/") }];
+        assert_eq!(headers_for(&Url::parse("https://img.example/a.png").unwrap(), &whole).len(), 1);
+    }
     use std::io::{Read, Write};
 
     #[test]
@@ -677,7 +749,7 @@ mod tests {
         });
         let client = Client::builder().no_proxy().build().unwrap();
         let runtime = runtime();
-        let get = |path: &str| runtime.block_on(load_with(&client, format!("{root}{path}"), PREVIEW, 1.5));
+        let get = |path: &str| runtime.block_on(load_with(&client, HeaderMap::new(), format!("{root}{path}"), PREVIEW, 1.5));
         let Content::Picture(picture) = get("/plain") else { panic!("not a picture") };
         assert_eq!((picture.size, picture.bytes), (Size::new(448.0, 224.0), 672 * 336 * 4), "small, but sharp on this screen");
         assert!(matches!(get("/guarded"), Content::Picture(picture) if picture.size == Size::new(10.0, 10.0)));

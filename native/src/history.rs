@@ -8,16 +8,39 @@ use std::fs::File;
 use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 
+use serde::{Deserialize, Serialize};
+
+use crate::reply::Reply;
+
 /// Sender of joins, parts and other events, as in the Tauri client.
 pub const SYSTEM: &str = "System";
 const META: char = '\u{1e}';
 
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct Entry {
     /// Local time, `YYYY-MM-DD HH:MM:SS`.
     pub time: String,
     pub sender: String,
+    /// Empty in a line that only brings the id of a message above it, by the same sender and with the same time.
     pub text: String,
+    /// The id the server gave to the message.
+    pub id: Option<String>,
+    pub reply: Option<Reply>,
+}
+
+/// The metadata at the end of a line, with the names of the Tauri client.
+#[derive(Default, Serialize, Deserialize)]
+#[serde(default)]
+struct Meta {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    m: Option<String>,
+    /// The answered message: its id, author and text.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    r: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    rn: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    rp: Option<String>,
 }
 
 #[derive(Debug, Default)]
@@ -39,9 +62,11 @@ impl History {
             None => Vec::new(),
         };
         // Both clients may have been running at the same time.
-        let seen: HashSet<Entry> = entries.iter().cloned().collect();
-        let own = tail(&self.own.join(file_name(target)), count)?;
-        entries.extend(own.into_iter().filter(|entry| !seen.contains(entry)));
+        let key = |entry: &Entry| (entry.time.clone(), entry.sender.clone(), entry.text.clone());
+        let seen: HashSet<_> = entries.iter().map(key).collect();
+        // An own message can take two lines, the other one with its id.
+        let own = tail(&self.own.join(file_name(target)), count * 2)?;
+        entries.extend(own.into_iter().filter(|entry| !seen.contains(&key(entry))));
         entries.sort_by(|a, b| a.time.cmp(&b.time));
         entries.drain(..entries.len().saturating_sub(count));
         Ok(entries)
@@ -55,7 +80,11 @@ impl History {
             self.files.insert(name.clone(), file);
         }
         let text = entry.text.replace(['\r', '\n', META], " ");
-        (&self.files[&name]).write_all(format!("[{}] <{}> {text}\n", entry.time, entry.sender).as_bytes())
+        let reply = entry.reply.clone().unwrap_or_default();
+        let some = |text: String| Some(text).filter(|text| !text.is_empty());
+        let meta = Meta { m: entry.id.clone(), r: reply.id, rn: some(reply.nick), rp: some(reply.preview) };
+        let meta = if entry.id.is_some() || entry.reply.is_some() { format!("{META}{}", serde_json::to_string(&meta)?) } else { String::new() };
+        (&self.files[&name]).write_all(format!("[{}] <{}> {text}{meta}\n", entry.time, entry.sender).as_bytes())
     }
 }
 
@@ -104,14 +133,30 @@ fn tail(path: &Path, count: usize) -> io::Result<Vec<Entry>> {
     }
     let text = String::from_utf8_lossy(&data);
     let lines: Vec<&str> = text.lines().collect();
-    Ok(lines[lines.len().saturating_sub(count)..].iter().filter_map(|line| parse(line)).collect())
+    let mut entries: Vec<Entry> = Vec::new();
+    for entry in lines[lines.len().saturating_sub(count)..].iter().filter_map(|line| parse(line)) {
+        if !entry.text.is_empty() || entry.id.is_none() {
+            entries.push(entry);
+            continue;
+        }
+        // The server confirms messages in the order they were sent, soon after.
+        let recent = entries.len().saturating_sub(100);
+        let is_same = |other: &&mut Entry| other.id.is_none() && (&other.time, &other.sender) == (&entry.time, &entry.sender);
+        if let Some(message) = entries[recent..].iter_mut().find(is_same) {
+            message.id = entry.id;
+        }
+    }
+    Ok(entries)
 }
 
 fn parse(line: &str) -> Option<Entry> {
     let (time, rest) = line.strip_prefix('[')?.split_once("] <")?;
     let (sender, text) = rest.split_once("> ")?;
-    let text = text.split(META).next().unwrap_or(text);
-    Some(Entry { time: time.into(), sender: sender.into(), text: text.into() })
+    let (text, meta) = text.split_once(META).unwrap_or((text, ""));
+    let Meta { m, r, rn, rp } = serde_json::from_str(meta).unwrap_or_default();
+    // A nick alone only means that the text starts with it.
+    let reply = (r.is_some() || rp.is_some()).then(|| Reply { id: r, nick: rn.unwrap_or_default(), preview: rp.unwrap_or_default() });
+    Some(Entry { time: time.into(), sender: sender.into(), text: text.into(), id: m, reply })
 }
 
 /// A server folder in the logs of the Tauri client. The folder names are random ids, so the user
@@ -157,7 +202,7 @@ mod tests {
     use super::*;
 
     fn entry(time: &str, sender: &str, text: &str) -> Entry {
-        Entry { time: format!("2026-12-29 {time}"), sender: sender.into(), text: text.into() }
+        Entry { time: format!("2026-12-29 {time}"), sender: sender.into(), text: text.into(), ..Entry::default() }
     }
 
     fn texts(history: &History, target: &str, count: usize) -> Vec<String> {

@@ -7,7 +7,8 @@
 //! Iced also matches rows by their position. When the oldest line goes and a new one comes, every row
 //! would get the state of its neighbour, which loses the selection and prepares all texts again.
 
-use iced::advanced::widget::{tree, Operation, Tree};
+use iced::advanced::widget::operation::{Outcome, Scrollable};
+use iced::advanced::widget::{tree, Id, Operation, Tree};
 use iced::advanced::{layout, mouse, overlay, renderer, Clipboard, Layout, Renderer as _, Shell, Widget};
 use iced::{Element, Event, Length, Rectangle, Renderer, Size, Theme, Vector};
 
@@ -20,6 +21,85 @@ pub fn as_one_area<'a, Message: 'a>(content: impl Into<Element<'a, Message>>) ->
 /// row. The rows below keep their state when it grows.
 pub fn as_log<'a, Message: 'a>(content: impl Into<Element<'a, Message>>, first: i64) -> Element<'a, Message> {
     Element::new(OneArea { content: content.into(), first })
+}
+
+/// Finds how far a list that starts at its end has to be scrolled until `mark` is at its place.
+pub struct Find {
+    list: Id,
+    mark: Id,
+    /// Where in the visible part: 0 is its top and 0.5 its middle.
+    place: f32,
+    /// The heights of the visible part and of everything, and where the latter begins.
+    view: Option<(f32, f32, f32)>,
+    found: Option<f32>,
+}
+
+impl Find {
+    pub fn new(list: impl Into<Id>, mark: impl Into<Id>, place: f32) -> Self {
+        Self { list: list.into(), mark: mark.into(), place, view: None, found: None }
+    }
+}
+
+impl Operation<f32> for Find {
+    fn traverse(&mut self, operate: &mut dyn FnMut(&mut dyn Operation<f32>)) {
+        operate(self);
+    }
+
+    fn scrollable(&mut self, id: Option<&Id>, bounds: Rectangle, content: Rectangle, _: Vector, _: &mut dyn Scrollable) {
+        if id == Some(&self.list) {
+            self.view = Some((bounds.height, content.height, content.y));
+        }
+    }
+
+    fn container(&mut self, id: Option<&Id>, bounds: Rectangle) {
+        if let (true, Some((visible, all, top))) = (id == Some(&self.mark), self.view) {
+            let place = (visible - bounds.height).max(0.0) * self.place;
+            self.found = Some((all - visible - (bounds.y - top) + place).max(0.0));
+        }
+    }
+
+    fn finish(&self) -> Outcome<f32> {
+        self.found.map_or(Outcome::None, Outcome::Some)
+    }
+}
+
+/// Finds where a container is in the window, also inside of a list that is scrolled.
+#[derive(Default)]
+pub struct Locate {
+    mark: Option<Id>,
+    /// How far everything around is scrolled, and by how much more the list that comes next is.
+    moved: Vector,
+    next: Vector,
+    found: Option<Rectangle>,
+}
+
+impl Locate {
+    pub fn new(mark: impl Into<Id>) -> Self {
+        Self { mark: Some(mark.into()), ..Self::default() }
+    }
+}
+
+impl Operation<Rectangle> for Locate {
+    fn traverse(&mut self, operate: &mut dyn FnMut(&mut dyn Operation<Rectangle>)) {
+        let outside = self.moved;
+        self.moved = outside + std::mem::take(&mut self.next);
+        operate(self);
+        self.moved = outside;
+    }
+
+    fn scrollable(&mut self, _: Option<&Id>, _: Rectangle, _: Rectangle, moved: Vector, _: &mut dyn Scrollable) {
+        self.next = moved;
+    }
+
+    fn container(&mut self, id: Option<&Id>, bounds: Rectangle) {
+        if id.is_some() && id == self.mark.as_ref() {
+            self.found = Some(bounds - self.moved);
+        }
+    }
+
+    fn finish(&self) -> Outcome<Rectangle> {
+        self.found.map_or(Outcome::None, Outcome::Some)
+    }
 }
 
 /// The visible part, with a right edge that differs after each scroll by too little to change a pixel.

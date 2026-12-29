@@ -11,7 +11,7 @@ use serde::{Deserialize, Serialize};
 use crate::model::is_channel;
 use crate::servers;
 
-const FILE: &str = "notifications.json";
+pub const FILE: &str = "notifications.json";
 
 /// A message from someone else that came while its conversation was not being read.
 #[derive(Debug, Clone, PartialEq)]

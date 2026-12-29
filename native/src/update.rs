@@ -45,13 +45,19 @@ fn client() -> Result<Client, String> {
 }
 
 /// Looks for a newer version. Problems are not reported: without a network there is simply nothing to offer.
-pub async fn check() -> Option<Release> {
+/// `wanted` tells whether to look at all.
+pub async fn check(wanted: bool) -> Option<Release> {
     // First the window and the connections. By now the replaced program has ended too.
     tokio::time::sleep(Duration::from_millis(2500)).await;
     if let Ok(exe) = std::env::current_exe() {
         let _ = std::fs::remove_file(beside(&exe, ".old"));
     }
-    find(&client().ok()?, RELEASES, &current()).await.ok()?
+    if wanted { check_now().await.ok()? } else { None }
+}
+
+/// Looks for a newer version when the user asks for it.
+pub async fn check_now() -> Result<Option<Release>, String> {
+    find(&client()?, RELEASES, &current()).await
 }
 
 async fn find(client: &Client, releases: &str, current: &Version) -> Result<Option<Release>, String> {

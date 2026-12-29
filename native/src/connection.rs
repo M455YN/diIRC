@@ -74,6 +74,11 @@ async fn run(settings: Settings, output: &mut mpsc::Sender<Event>) -> irc::error
     client.send_cap_req(&[Capability::ServerTime])?;
     // Asked for separately, because a server refuses all of a request or nothing.
     client.send_cap_req(&[Capability::ExtendedJoin])?;
+    // For signs that someone is writing.
+    client.send_cap_req(&[Capability::Custom("message-tags")])?;
+    // For the ids of our own messages, by which others answer them.
+    client.send_cap_req(&[Capability::EchoMessage])?;
+    client.send_cap_req(&[Capability::AwayNotify])?;
     client.identify()?;
     let _ = output.send(Event::Ready(client.sender())).await;
 
@@ -114,6 +119,11 @@ async fn start(sender: Sender, startup: String, channels: Vec<String>) {
 enum Step {
     Wait(Duration),
     Send(Command),
+}
+
+/// The commands sent after connecting.
+pub fn startup_commands(startup: &str) -> impl Iterator<Item = Command> + use<'_> {
+    startup.lines().filter_map(startup_step).filter_map(|step| if let Step::Send(command) = step { Some(command) } else { None })
 }
 
 /// Reads `/msg NickServ IDENTIFY x`, `/wait 2`, `/mode me +x` or a raw line. Empty lines and `;` comments are skipped.

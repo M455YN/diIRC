@@ -249,8 +249,9 @@ fn masked(text: &str) -> Option<(&str, &str)> {
     (rest[address.len()..].starts_with(')') && !label.contains(['[', '\n'])).then_some((label, address))
 }
 
-/// How large to show a text that is nothing but emoji.
-pub fn emoji_size(text: &str) -> Option<f32> {
+/// How large to show a text that is nothing but emoji: up to three have the size `largest`, and more are smaller.
+/// None for other texts, or when `largest` is 0.
+pub fn emoji_size(text: &str, largest: u8) -> Option<f32> {
     let mut count = 0;
     let mut flags = 0;
     let mut joined = false;
@@ -268,12 +269,13 @@ pub fn emoji_size(text: &str) -> Option<f32> {
         }
         joined = false;
     }
-    match count + flags / 2 {
-        1..=3 => Some(42.0),
-        4..=8 => Some(30.0),
-        9..=16 => Some(22.0),
-        _ => None,
-    }
+    let part = match count + flags / 2 {
+        1..=3 => 1.0,
+        4..=8 => 0.71,
+        9..=16 => 0.52,
+        _ => return None,
+    };
+    (largest > 0).then(|| (f32::from(largest) * part).round().max(14.0))
 }
 
 pub fn is_emoji(c: char) -> bool {
@@ -487,10 +489,11 @@ mod tests {
 
     #[test]
     fn only_emoji_are_shown_large() {
-        assert_eq!(emoji_size("😀"), Some(42.0));
-        assert_eq!(emoji_size("👨‍👩‍👧 🇵🇱 👍🏽"), Some(42.0));
-        assert_eq!(emoji_size(&"😀".repeat(4)), Some(30.0));
-        assert_eq!(emoji_size(&"😀".repeat(9)), Some(22.0));
-        assert_eq!((emoji_size("a 😀"), emoji_size(""), emoji_size(&"😀".repeat(17))), (None, None, None));
+        assert_eq!(emoji_size("😀", 42), Some(42.0));
+        assert_eq!(emoji_size("👨‍👩‍👧 🇵🇱 👍🏽", 42), Some(42.0));
+        assert_eq!(emoji_size(&"😀".repeat(4), 42), Some(30.0));
+        assert_eq!(emoji_size(&"😀".repeat(9), 42), Some(22.0));
+        assert_eq!((emoji_size("😀", 0), emoji_size("😀", 64), emoji_size(&"😀".repeat(9), 16)), (None, Some(64.0), Some(14.0)));
+        assert_eq!((emoji_size("a 😀", 42), emoji_size("", 42), emoji_size(&"😀".repeat(17), 42)), (None, None, None));
     }
 }

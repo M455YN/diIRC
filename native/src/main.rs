@@ -1,14 +1,20 @@
 // No console window next to the app in release builds.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+// For the long `json!` in `transfer`.
+#![recursion_limit = "256"]
+
 mod alerts;
 mod chat_text;
 mod commands;
 mod composer;
 mod connection;
+mod dates;
 mod emoji;
+mod events;
 mod form;
 mod history;
+mod ignore;
 mod link;
 mod markdown;
 mod media;
@@ -16,8 +22,11 @@ mod model;
 mod picture;
 mod popup;
 mod repaint;
+mod reply;
 mod servers;
+mod settings;
 mod tone;
+mod transfer;
 mod update;
 mod upload;
 mod view;
@@ -34,13 +43,13 @@ use form::{Draft, Edit, Form};
 use history::History;
 use iced::keyboard::{self, key::Named, Key};
 use iced::widget::{operation, scrollable};
-use iced::{clipboard, window, Size, Subscription, Task};
+use iced::{clipboard, window, Point, Rectangle, Size, Subscription, Task};
 use irc::client::Sender;
 use irc::proto::{Command, Response};
 use markdown::NEWLINE;
 use media::{Content, Media, Picture};
 use model::{is_channel, split_message, Model, SERVER};
-use servers::{Client, Motd, Names, Server};
+use servers::{Client, Colors, Motd, Server, Updates};
 use update::Release;
 use upload::Source;
 use view::t;
@@ -48,6 +57,23 @@ use view::t;
 const INPUT_ID: &str = "message";
 const PROMPT_ID: &str = "prompt";
 const LINES_ID: &str = "lines";
+/// Marks the first new message.
+const NEW_ID: &str = "new";
+/// Marks the message that was looked for.
+const FOUND_ID: &str = "found";
+/// Marks the person under the pointer.
+const PERSON_ID: &str = "person";
+/// How long the pointer rests on someone before their card opens, and how long it stays after that.
+const CARD_OPENS: Duration = Duration::from_millis(150);
+const CARD_CLOSES: Duration = Duration::from_millis(300);
+const FOUND_TIME: Duration = Duration::from_millis(2200);
+/// How many pages of older messages are searched for the one that was answered.
+const MAX_PAGES: usize = 10;
+/// How often others are told that the user is still writing.
+const TYPING_PAUSE: Duration = Duration::from_secs(3);
+/// What others see when the user chose nothing else.
+const QUIT: &str = "Client disconnected";
+const AWAY: &str = "Away";
 /// Longer texts are split: those of `/msg` and of the commands of a server.
 const MAX_MESSAGE_BYTES: usize = 400;
 /// Seconds before each attempt to reconnect; the last one repeats.
@@ -55,6 +81,52 @@ const RETRY_DELAYS: [u64; 6] = [5, 15, 30, 60, 120, 300];
 /// A connection that held this long forgives the earlier failures. Without it, a server that accepts
 /// and then kicks us would see a new connection every few seconds.
 const STABLE: Duration = Duration::from_secs(60);
+
+/// A place in the window that shows a person.
+#[derive(Debug, Clone, PartialEq)]
+enum Person {
+    /// On the list of users.
+    Member(String),
+    /// The picture and the name next to the message with this number.
+    Avatar(i64),
+    Author(i64),
+    /// Above a private conversation.
+    Partner,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+enum Over {
+    Person(Person),
+    Card,
+}
+
+/// The menu of a person.
+struct Menu {
+    nick: String,
+    /// Where it was opened. None until the pointer tells.
+    at: Option<Point>,
+    /// Whether the list of channels to invite to is open.
+    invites: bool,
+}
+
+/// What the menu can do with a person.
+#[derive(Debug, Clone)]
+enum Act {
+    Whois,
+    Ignore(bool),
+    Invite(String),
+    /// Whether we are away.
+    Away(bool),
+    Mode(&'static str),
+}
+
+/// What is known about a person, shown while the pointer is over them.
+struct Card {
+    person: Person,
+    nick: String,
+    /// The place it belongs to.
+    bounds: Rectangle,
+}
 
 fn main() -> iced::Result {
     let result = iced::application(App::new, App::update, App::view)
@@ -83,11 +155,15 @@ struct App {
     sessions: Vec<Session>,
     active: usize,
     client: Client,
-    /// Whether the settings of the client are open.
-    settings: bool,
+    /// Whether the system uses light colours.
+    system_light: bool,
+    /// The open settings of the client.
+    settings: Option<settings::Window>,
     form: Option<Form>,
     /// Asks before the open server is removed.
     removing: bool,
+    /// Asks before this channel is left.
+    leaving: Option<String>,
     prompt: Option<Prompt>,
     link: Option<Link>,
     /// Sites whose links open without asking.
@@ -120,6 +196,18 @@ struct App {
     last_file: u64,
     /// Spoilers shown by clicking them.
     revealed: HashSet<String>,
+    /// Who was told that the user is writing (the id of the server and the conversation), and when.
+    typing: Option<(String, String, Instant)>,
+    /// The number of the message shown by clicking a reply to it, and since when.
+    found: Option<(i64, Instant)>,
+    /// What is under the pointer, when that opens or keeps a card.
+    over: Option<Over>,
+    /// Grows with every move, so that older timers do nothing.
+    moves: u64,
+    card: Option<Card>,
+    person_menu: Option<Menu>,
+    /// Whether the window with the answer to a WHOIS is open.
+    whois: bool,
     attempts: u32,
     error: Option<String>,
 }
@@ -133,6 +221,8 @@ struct Session {
     wanted: bool,
     /// Whether the message of the day waits to be shown.
     motd_due: bool,
+    /// Whether the user asked for it.
+    motd_asked: bool,
     model: Model,
     /// Set while connected or connecting.
     connection: Option<Settings>,
@@ -213,6 +303,10 @@ enum Message {
     /// Opens the settings of the client.
     Settings,
     Client(Client),
+    /// Something else done in the window with the settings.
+    Edit(settings::Edit),
+    /// Whether the system uses light colours.
+    SystemColors(bool),
     /// When to show the message of the day of the open server. The second value: never on any server.
     Motd(Option<Motd>, bool),
     /// Moves to the next field, or to the one before; in the chat it completes a command.
@@ -227,6 +321,7 @@ enum Message {
     Select(usize),
     /// Leaves a channel or closes a private conversation.
     Leave(String),
+    ConfirmLeave,
     /// Opens the prompt: true for a channel, false for a user.
     Prompt(bool),
     PromptInput(String),
@@ -235,6 +330,21 @@ enum Message {
     Toggle(Panel),
     Fold(usize),
     ShowOlder,
+    /// Shows the message that the one with this number answers.
+    ShowAnswered(i64),
+    ForgetFound,
+    /// The pointer came to a person or to a card, or left it.
+    Over(Over, bool),
+    /// The time after such a move has passed.
+    Rested(u64),
+    ShowCard(Rectangle),
+    PersonMenu(Person),
+    MenuAt(Point),
+    MenuInvites,
+    CloseMenu,
+    Act(String, Act),
+    /// The server had enough time to answer.
+    WhoisLate,
     /// A link in the chat was clicked.
     Link(String),
     TrustLink(bool),
@@ -277,22 +387,27 @@ enum Message {
 
 impl App {
     fn new() -> (Self, Task<Message>) {
-        (Self::load(servers::data_root()), Task::perform(update::check(), Message::Update))
+        let app = Self::load(servers::data_root());
+        let look = Task::perform(update::check(app.client.updates != Updates::Off), Message::Update);
+        (app, look)
     }
 
     fn load(root: PathBuf) -> Self {
         let dir = root.join("luna-native");
         let (servers, error) = servers::load(&dir);
+        let client = servers::load_client(&dir);
         let mut app = Self {
             // Where src-tauri keeps them: `logs` in the folder named after the app identifier.
             luna_logs: root.join("com.diirc.app").join("logs"),
-            client: servers::load_client(&dir),
+            system_light: client.colors == Colors::System && view::system_is_light(),
+            client,
             dir,
             sessions: Vec::new(),
             active: 0,
-            settings: false,
+            settings: None,
             form: None,
             removing: false,
+            leaving: None,
             prompt: None,
             link: None,
             trusted: servers::load_trusted(&root.join("luna-native")),
@@ -312,9 +427,17 @@ impl App {
             drafts: HashMap::new(),
             last_file: 0,
             revealed: HashSet::new(),
+            typing: None,
+            found: None,
+            over: None,
+            moves: 0,
+            card: None,
+            person_menu: None,
+            whois: false,
             attempts: 0,
             error,
         };
+        app.use_client();
         for server in servers {
             let connect = server.connect;
             app.sessions.push(app.session(server));
@@ -323,7 +446,7 @@ impl App {
             }
         }
         if app.sessions.is_empty() {
-            app.form = Some(Form::new(history::luna_folders(&app.luna_logs)));
+            app.form = Some(app.new_form());
         }
         app.select(0);
         app.keep_drafts();
@@ -334,7 +457,7 @@ impl App {
         let connections = self.sessions.iter().filter_map(|session| session.connection.clone());
         let connections = connections.map(|settings| Subscription::run_with(settings, connection::connect).map(Message::Connection));
         // Also counts down on the screen, so it runs every second, but only while a server waits.
-        let waiting = self.sessions.iter().any(|session| session.retry.is_some());
+        let waiting = self.sessions.iter().any(|session| session.retry.is_some() || session.model.buffers[&session.model.active].has_typing());
         let retry = waiting.then(|| iced::time::every(Duration::from_secs(1)).map(|_| Message::Retry));
         let events = iced::event::listen_with(|event, _, _| match event {
             iced::Event::Window(window::Event::Focused) => Some(Message::Focus(true)),
@@ -367,6 +490,7 @@ impl App {
             logo: None,
             wanted: false,
             motd_due: false,
+            motd_asked: false,
             model,
             connection: None,
             sender: None,
@@ -376,6 +500,7 @@ impl App {
             connected_at: None,
         };
         session.refresh();
+        session.model.set_lists(self.client.marked_words(), &self.client.ignored);
         session
     }
 
@@ -462,19 +587,76 @@ impl App {
         session.model.connecting();
     }
 
-    /// Asks a server for the names of the people on its channels, when it shows more than nicks.
+    /// Asks a server about the people on its channels: their names and who is away.
     fn ask_names(&mut self, index: usize, channel: Option<&str>) {
         let session = &mut self.sessions[index];
         let Some(sender) = &session.sender else { return };
-        if session.server.names.unwrap_or(self.client.names) == Names::Nick {
-            return;
-        }
         let channels = channel.map_or_else(|| session.server.channels.clone(), |channel| vec![channel.to_string()]);
         for channel in channels {
             if sender.send(Command::WHO(Some(channel.clone()), None)).is_ok() {
                 session.model.asks_about(&channel);
             }
         }
+    }
+
+    fn rest(&self, time: Duration) -> Task<Message> {
+        let moves = self.moves;
+        let wait = tokio::time::sleep;
+        Task::perform(async move { wait(time).await }, move |()| Message::Rested(moves))
+    }
+
+    fn nick_of(&self, person: &Person) -> Option<String> {
+        let model = &self.sessions.get(self.active)?.model;
+        let buffer = &model.buffers[&model.active];
+        match person {
+            Person::Member(nick) => Some(nick.clone()),
+            Person::Avatar(number) | Person::Author(number) => buffer.lines.get(usize::try_from(number - buffer.first).ok()?)?.nick.clone(),
+            Person::Partner => Some(buffer.name.clone()),
+        }
+    }
+
+    /// Does what was chosen in the menu of a person.
+    fn act(&mut self, nick: &str, act: Act) -> Task<Message> {
+        if let Act::Ignore(add) = act {
+            self.ignore(add, nick);
+            return Task::none();
+        }
+        let Some(Session { model, sender: Some(sender), .. }) = self.sessions.get_mut(self.active) else { return Task::none() };
+        let active = model.buffers[&model.active].name.clone();
+        let command = match act {
+            Act::Ignore(_) => return Task::none(),
+            Act::Whois => {
+                self.whois = true;
+                if !model.asks_whois(nick) {
+                    return Task::none();
+                }
+                Command::Raw("WHOIS".into(), vec![nick.into()])
+            }
+            Act::Invite(channel) => Command::INVITE(nick.into(), channel),
+            Act::Away(is_away) => Command::AWAY(is_away.then(|| or(&self.client.away, AWAY).into())),
+            Act::Mode(mode) => Command::Raw("MODE".into(), vec![active.clone(), mode.into(), nick.into()]),
+        };
+        if let Err(error) = sender.send(command) {
+            model.note(&active, format!("{}: {error}", t("Not sent", "Nie wysłano")));
+        }
+        if self.whois {
+            let wait = tokio::time::sleep;
+            return Task::perform(async move { wait(model::ANSWER).await }, |()| Message::WhoisLate);
+        }
+        Task::none()
+    }
+
+    /// Shows who is under the pointer, next to their place in the window.
+    fn show_card(&mut self, bounds: Rectangle) {
+        let Some(Over::Person(person)) = &self.over else { return };
+        let Some(nick) = self.nick_of(person) else { return };
+        let session = &mut self.sessions[self.active];
+        if let Some(sender) = &session.sender {
+            if session.model.needs_check(&nick) && sender.send(Command::WHO(Some(nick.clone()), None)).is_ok() {
+                session.model.asks_about(&nick);
+            }
+        }
+        self.card = Some(Card { person: person.clone(), nick, bounds });
     }
 
     fn shows_motd(&self, index: usize) -> bool {
@@ -491,7 +673,11 @@ impl App {
 
     fn set_client(&mut self, client: Client) {
         let names_changed = client.names != self.client.names;
+        if client.colors == Colors::System && self.client.colors != Colors::System {
+            self.system_light = view::system_is_light();
+        }
         self.client = client;
+        self.use_client();
         self.error = servers::save_client(&self.dir, &self.client).err().map(|error| format!("{}: {error}", t("Settings not saved", "Nie zapisano ustawień")));
         for index in (0..self.sessions.len()).filter(|_| names_changed) {
             self.ask_names(index, None);
@@ -508,28 +694,44 @@ impl App {
         let session = self.sessions.get(self.active);
         self.form.is_some()
             || self.removing
-            || self.settings
+            || self.leaving.is_some()
+            || self.settings.is_some()
             || self.prompt.is_some()
             || self.link.is_some()
             || self.scope.is_some()
             || self.viewer.is_some()
+            || self.whois
             || self.offer.is_some()
             || session.is_some_and(|session| session.motd_due)
     }
 
     fn update(&mut self, message: Message) -> Task<Message> {
+        let is_edit = matches!(&message, Message::Compose(Compose::Action(action)) if action.is_edit());
         let task = self.handle(message);
         self.keep_drafts();
+        self.tell_typing(is_edit);
         task
     }
 
     fn handle(&mut self, message: Message) -> Task<Message> {
-        let automatic = matches!(message, Message::Connection(_) | Message::Retry | Message::Tab(_) | Message::Focus(_) | Message::Width(_) | Message::Preview(_) | Message::Previewed(..) | Message::Update(_) | Message::Compose(Compose::Thumbnail(..) | Compose::Sent(..) | Compose::ForgetError));
+        let automatic = matches!(message, Message::Connection(_) | Message::Retry | Message::Tab(_) | Message::Focus(_) | Message::Width(_) | Message::Preview(_) | Message::Previewed(..) | Message::Update(_) | Message::SystemColors(_) | Message::Edit(settings::Edit::Looked(_)) | Message::ForgetFound | Message::Over(..) | Message::Rested(_) | Message::ShowCard(_) | Message::MenuAt(_) | Message::MenuInvites | Message::WhoisLate | Message::Compose(Compose::Thumbnail(..) | Compose::Sent(..) | Compose::ForgetError));
+        if !automatic {
+            self.over = None;
+            self.moves += 1;
+            self.card = None;
+            // Escape closes only the menu.
+            if self.person_menu.take().is_some() && matches!(message, Message::Cancel) {
+                return Task::none();
+            }
+        }
         if !automatic && !matches!(message, Message::Menu) {
             self.menu = false;
         }
         match message {
-            Message::AddServer => self.form = Some(Form::new(history::luna_folders(&self.luna_logs))),
+            Message::AddServer => {
+                self.settings = None;
+                self.form = Some(self.new_form());
+            }
             Message::EditServer => {
                 let server = self.sessions[self.active].server.clone();
                 let rules = self.alerts.own(&Scope::Server(server.id.clone()));
@@ -562,16 +764,23 @@ impl App {
                     }
                     return Task::none();
                 }
-                let above_motd = self.removing || self.settings || self.prompt.is_some() || self.link.is_some() || self.scope.is_some() || self.viewer.is_some();
+                let above_motd = self.removing || self.leaving.is_some() || self.settings.is_some() || self.prompt.is_some() || self.link.is_some() || self.scope.is_some() || self.viewer.is_some() || self.whois;
                 if !above_motd && self.close_motd() {
                     return Task::none();
                 }
                 self.removing = false;
-                self.settings = false;
+                self.leaving = None;
+                if let Some(window) = &mut self.settings {
+                    // Closes a question above the settings first.
+                    if !std::mem::take(&mut window.resetting) && self.link.is_none() {
+                        self.settings = None;
+                    }
+                }
                 self.prompt = None;
                 self.link = None;
                 self.scope = None;
                 self.viewer = None;
+                self.whois = false;
                 self.offer = self.offer.take().filter(|offer| offer.installing);
             }
             Message::Remove => self.removing = !self.sessions.is_empty(),
@@ -584,7 +793,12 @@ impl App {
                     return self.update(Message::AddServer);
                 }
             }
-            Message::Settings => self.settings = true,
+            Message::Settings => self.settings = Some(settings::Window::new(&self.client)),
+            Message::Edit(edit) => return self.change_settings(edit),
+            Message::SystemColors(light) => {
+                self.system_light = light;
+                self.use_client();
+            }
             Message::Client(client) => self.set_client(client),
             Message::Motd(motd, nowhere) => {
                 self.sessions[self.active].server.motd = motd;
@@ -600,11 +814,16 @@ impl App {
                 if let Some(emoji) = self.composer.suggestion() {
                     return self.compose(Compose::Complete(emoji));
                 }
+                let Some(session) = self.sessions.get(self.active) else { return Task::none() };
                 let draft = self.composer.text();
-                let hints = self.sessions.get(self.active).map(|session| commands::hints(&draft, &session.server.commands));
-                if let Some((hint, _)) = hints.into_iter().flatten().next() {
+                let hints = if self.client.command_hints { commands::hints(&draft, &session.server.commands) } else { Vec::new() };
+                if let Some((hint, _)) = hints.into_iter().next() {
                     return self.update(Message::Complete(hint));
                 }
+                let Client { completion, custom_completion, .. } = &self.client;
+                let room = self.room();
+                self.composer.complete_nick(back, |start| session.model.nicks_like(start), |nick| completion.write(nick, custom_completion), room);
+                return Task::batch([operation::focus(INPUT_ID), self.forget_error()]);
             }
             Message::Complete(hint) => {
                 self.composer.set_text(&hint);
@@ -620,30 +839,28 @@ impl App {
                 session.retry = None;
                 match session.sender.take() {
                     // The server answers by closing the connection, which arrives as `Closed`.
-                    Some(sender) if sender.send_quit("").is_ok() => {}
+                    Some(sender) if sender.send_quit(or(&self.client.quit, QUIT)).is_ok() => {}
                     _ => session.connection = None,
                 }
             }
             Message::Connection(update) => return self.connection_event(update),
             Message::Open(index, name) => {
                 self.select(index);
+                self.found = None;
                 self.sessions[index].model.open(&name);
                 self.alerts.seen(&self.sessions[index].server.id, &name);
-                return show_newest();
+                return self.show_opened();
             }
             Message::Select(index) => {
                 self.select(index);
-                return show_newest();
+                self.found = None;
+                return self.show_opened();
             }
-            Message::Leave(name) => {
-                let session = &mut self.sessions[self.active];
-                session.model.close(&name);
-                if is_channel(&name) {
-                    session.server.channels.retain(|channel| !channel.eq_ignore_ascii_case(&name));
-                    if let Some(sender) = &session.sender {
-                        let _ = sender.send_part(&name);
-                    }
-                    self.save_servers();
+            Message::Leave(name) if self.client.confirm_leave && is_channel(&name) => self.leaving = Some(name),
+            Message::Leave(name) => self.leave(&name),
+            Message::ConfirmLeave => {
+                if let Some(name) = self.leaving.take() {
+                    self.leave(&name);
                 }
             }
             Message::Prompt(channel) => {
@@ -667,6 +884,74 @@ impl App {
                     self.folded.insert(group);
                 }
             }
+            Message::ShowAnswered(number) => {
+                let model = &mut self.sessions[self.active].model;
+                for _ in 0..MAX_PAGES {
+                    let count = model.buffers[&model.active].lines.len();
+                    if let Some(found) = model.answered(number) {
+                        self.found = Some((found, Instant::now()));
+                        let wait = tokio::time::sleep;
+                        let forget = Task::perform(async move { wait(FOUND_TIME).await }, |()| Message::ForgetFound);
+                        return Task::batch([show_mark(FOUND_ID, 0.5), forget]);
+                    }
+                    model.show_older();
+                    if model.buffers[&model.active].lines.len() == count {
+                        break;
+                    }
+                }
+                self.composer.fail(t("The answered message was not found", "Nie znaleziono wiadomości, której dotyczy odpowiedź"));
+                return self.forget_error();
+            }
+            Message::Over(over, true) => {
+                self.moves += 1;
+                let is_shown = over == Over::Card || self.card.as_ref().is_some_and(|card| Over::Person(card.person.clone()) == over);
+                self.over = Some(over);
+                if !is_shown {
+                    return self.rest(CARD_OPENS);
+                }
+            }
+            Message::Over(over, false) => {
+                // The pointer may already be over something else.
+                if self.over == Some(over) {
+                    self.over = None;
+                    self.moves += 1;
+                    if self.card.is_some() {
+                        return self.rest(CARD_CLOSES);
+                    }
+                }
+            }
+            Message::Rested(moves) if moves == self.moves => match self.over {
+                Some(Over::Person(_)) => return iced::advanced::widget::operate(repaint::Locate::new(PERSON_ID)).map(Message::ShowCard),
+                Some(Over::Card) => {}
+                None => self.card = None,
+            },
+            Message::Rested(_) => {}
+            Message::ShowCard(bounds) => self.show_card(bounds),
+            Message::PersonMenu(person) => {
+                let Some(nick) = self.nick_of(&person) else { return Task::none() };
+                let session = &mut self.sessions[self.active];
+                if let Some(sender) = &session.sender {
+                    for channel in session.model.ask_modes() {
+                        // Without an answer the channel is just not offered.
+                        let _ = sender.send(Command::Raw("MODE".into(), vec![channel]));
+                    }
+                }
+                self.person_menu = Some(Menu { nick, at: None, invites: false });
+            }
+            Message::MenuAt(at) => {
+                if let Some(menu) = &mut self.person_menu {
+                    menu.at = Some(at);
+                }
+            }
+            Message::MenuInvites => {
+                if let Some(menu) = &mut self.person_menu {
+                    menu.invites = true;
+                }
+            }
+            // It is closed already, like by every other message.
+            Message::CloseMenu | Message::WhoisLate => {}
+            Message::Act(nick, act) => return self.act(&nick, act),
+            Message::ForgetFound => self.found = self.found.filter(|(_, since)| since.elapsed() < FOUND_TIME),
             Message::ShowOlder => self.sessions[self.active].model.show_older(),
             Message::Link(url) if url.starts_with(view::SPOILER) => {
                 if !self.revealed.remove(&url) {
@@ -675,12 +960,18 @@ impl App {
             }
             Message::Link(url) => {
                 self.viewer = None;
+                let opens = !self.client.ask_links || self.trusted.contains(&link::host(&url));
                 self.link = Some(Link { trust: false, url });
-                if self.link.as_ref().is_some_and(|link| self.trusted.contains(&link::host(&link.url))) {
+                if opens {
                     self.open_link();
                 }
             }
-            Message::Update(release) => self.offer = release.map(|release| Offer { release, installing: false, error: None }),
+            Message::Update(release) => {
+                self.offer = release.map(|release| Offer { release, installing: false, error: None });
+                if self.offer.is_some() && self.client.updates == Updates::Install {
+                    return self.update(Message::InstallUpdate);
+                }
+            }
             Message::InstallUpdate => {
                 if let Some(offer) = self.offer.as_mut().filter(|offer| !offer.installing) {
                     offer.installing = true;
@@ -742,7 +1033,7 @@ impl App {
             Message::Rule(rule) => {
                 if let Some(form) = &mut self.form {
                     rule.apply(&mut form.draft.rules);
-                } else if let Some(scope) = self.scope.clone() {
+                } else if let Some(scope) = self.scope.clone().or(self.settings.is_some().then_some(Scope::All)) {
                     let mut rules = self.alerts.own(&scope);
                     rule.apply(&mut rules);
                     self.set_rules(&scope, rules);
@@ -771,7 +1062,14 @@ impl App {
             Message::Popup(Err(error)) => {
                 self.error = Some(format!("{}: {error}", t("Notification not shown", "Nie pokazano powiadomienia")));
             }
-            Message::Focus(focused) => self.focus(focused),
+            Message::Focus(focused) => {
+                self.focus(focused);
+                if focused {
+                    let colors = if self.client.colors == Colors::System { view::look_at_system().map(Message::SystemColors) } else { Task::none() };
+                    let new = if self.client.scroll_to_new { show_mark(NEW_ID, 0.0) } else { Task::none() };
+                    return Task::batch([colors, new]);
+                }
+            }
             Message::Width(width) => self.width = width,
             Message::TrustLink(trust) => {
                 if let Some(link) = &mut self.link {
@@ -790,6 +1088,8 @@ impl App {
             }
             Message::Retry => {
                 for index in 0..self.sessions.len() {
+                    let model = &mut self.sessions[index].model;
+                    model.forget_typing();
                     if self.sessions[index].retry.is_some_and(|time| time <= Instant::now()) {
                         self.connect(index);
                     }
@@ -818,6 +1118,7 @@ impl App {
         match event {
             Event::Ready(sender) => {
                 session.sender = Some(sender);
+                connection::startup_commands(&session.server.startup).for_each(|command| session.model.sent_quietly(&command));
                 session.connected_at = Some(Instant::now());
                 self.media.retry();
                 if index == self.active && !self.is_covered() {
@@ -850,7 +1151,8 @@ impl App {
                     self.ask_names(index, listed.as_deref());
                 }
                 if has_motd {
-                    self.sessions[index].motd_due = self.shows_motd(index);
+                    let is_asked = std::mem::take(&mut self.sessions[index].motd_asked);
+                    self.sessions[index].motd_due = is_asked || self.shows_motd(index);
                 }
                 if let Some(alert) = alert {
                     return self.notify(index, &alert);
@@ -878,12 +1180,61 @@ impl App {
         let Some(link) = self.link.take() else { return };
         self.error = None;
         if link.trust && self.trusted.insert(link::host(&link.url)) {
-            if let Err(error) = servers::save_trusted(&self.dir, &self.trusted) {
-                self.error = Some(format!("{}: {error}", t("Trusted site not saved", "Nie zapisano zaufanej strony")));
-            }
+            self.save_trusted();
         }
         if let Err(error) = link::open(&link.url) {
             self.error = Some(format!("{}: {error}", t("Link not opened", "Nie otwarto linku")));
+        }
+    }
+
+    fn new_form(&self) -> Form {
+        Form::new(history::luna_folders(&self.luna_logs), &self.client.nick)
+    }
+
+    /// Leaves a channel or closes a private conversation.
+    fn leave(&mut self, name: &str) {
+        let session = &mut self.sessions[self.active];
+        session.model.close(name);
+        if is_channel(name) {
+            session.server.channels.retain(|channel| !channel.eq_ignore_ascii_case(name));
+            if let Some(sender) = &session.sender {
+                let _ = sender.send_part(name);
+            }
+            self.save_servers();
+        }
+    }
+
+    /// Scrolls a conversation that was just opened.
+    fn show_opened(&self) -> Task<Message> {
+        if self.client.scroll_to_new { Task::batch([show_newest(), show_mark(NEW_ID, 0.0)]) } else { show_newest() }
+    }
+
+    /// Tells the others in the conversation that the user started or stopped writing.
+    fn tell_typing(&mut self, is_edit: bool) {
+        let open = self.sessions.get(self.active);
+        let open = open.filter(|session| self.client.send_typing && session.model.has_tags && session.model.active != SERVER);
+        let text = if is_edit || self.typing.is_some() { self.composer.text() } else { String::new() };
+        // Commands are nobody's business.
+        let place = open.filter(|_| !text.trim().is_empty() && !text.starts_with('/')).map(|session| (session.server.id.clone(), session.model.active.clone()));
+        let told = self.typing.as_ref().map(|(server, chat, _)| (server.clone(), chat.clone()));
+        if told.is_some() && told != place {
+            if let Some((server, chat)) = told {
+                self.send_typing(&server, &chat, "done");
+            }
+            self.typing = None;
+        }
+        let is_due = self.typing.as_ref().is_none_or(|(.., time)| time.elapsed() >= TYPING_PAUSE);
+        if let Some((server, chat)) = place.filter(|_| is_edit && is_due) {
+            self.send_typing(&server, &chat, "active");
+            self.typing = Some((server, chat, Instant::now()));
+        }
+    }
+
+    fn send_typing(&self, server: &str, chat: &str, state: &str) {
+        let Some(session) = self.sessions.iter().find(|session| session.server.id == server) else { return };
+        let Some(chat) = session.model.buffers.get(chat).map(|buffer| buffer.name.as_str()) else { return };
+        if let (Some(sender), Ok(message)) = (&session.sender, typing_message(chat, state)) {
+            let _ = sender.send(message);
         }
     }
 
@@ -970,6 +1321,8 @@ impl App {
                 return;
             }
             self.composer.clear_text();
+            // The message itself ends the writing.
+            self.typing = None;
         }
         // A command can open another conversation, where these files do not belong.
         let composing = self.composing.clone();
@@ -987,7 +1340,12 @@ impl App {
 
     /// Sends a message or runs a command; false when it should stay in the field.
     fn send_text(&mut self, draft: &str) -> bool {
-        let Some(Session { server, model, wanted, sender: Some(sender), .. }) = self.sessions.get_mut(self.active) else { return false };
+        let own = draft.strip_prefix('/').map(|line| line.split_once(' ').unwrap_or((line, ""))).map(|(name, rest)| (name.to_lowercase(), rest.trim().to_string()));
+        if let Some((name @ ("ignore" | "unignore"), mask)) = own.as_ref().map(|(name, mask)| (name.as_str(), mask)) {
+            self.ignore(name == "ignore", mask);
+            return true;
+        }
+        let Some(Session { server, model, wanted, motd_asked, sender: Some(sender), .. }) = self.sessions.get_mut(self.active) else { return false };
         let active = model.buffers[&model.active].name.clone();
         let in_chat = model.active != SERVER;
         let custom = commands::run(draft, &server.commands);
@@ -1017,17 +1375,47 @@ impl App {
                     }
                 })
             }
-            "" if in_chat => split_message(rest, model.room(&active)).into_iter().try_for_each(|part| {
-                sender.send_privmsg(&active, part)?;
-                model.sent(&active, part);
-                Ok(())
-            }),
+            "" if in_chat => {
+                let room = model.room(&active);
+                let mode = server.replies.unwrap_or(self.client.replies);
+                // Only the first part is the answer.
+                let mut reply = self.composer.reply.as_ref().map(|(_, reply)| reply);
+                split_message(rest, room).into_iter().try_for_each(|part| {
+                    let reply = reply.take();
+                    let Some((reply, (id, wire))) = reply.and_then(|reply| Some((reply, reply.write(mode, model.has_tags, part, room)?))) else {
+                        sender.send_privmsg(&active, part)?;
+                        model.sent(&active, part);
+                        return Ok(());
+                    };
+                    sender.send(reply_message(&active, id, &wire))?;
+                    model.replied(&active, &wire, part, Some(reply.clone()));
+                    Ok(())
+                })
+            }
             "me" if in_chat && !rest.is_empty() => sender.send_action(&active, rest).map(|()| {
                 model.sent(&active, &format!("\u{1}ACTION {rest}\u{1}"));
             }),
-            "query" if !rest.is_empty() && !rest.contains(' ') => {
-                model.open(rest);
-                Ok(())
+            "query" if !rest.is_empty() => {
+                let (nick, text) = rest.split_once(' ').unwrap_or((rest, ""));
+                model.open(nick);
+                split_message(text.trim(), MAX_MESSAGE_BYTES).into_iter().try_for_each(|part| {
+                    sender.send_privmsg(nick, part)?;
+                    model.sent(nick, part);
+                    Ok(())
+                })
+            }
+            "away" => sender.send(Command::AWAY(Some(or(rest, or(&self.client.away, AWAY)).into()))),
+            "back" => sender.send(Command::AWAY(None)),
+            "motd" => {
+                *motd_asked = true;
+                sender.send(Command::MOTD(Some(rest.to_string()).filter(|server| !server.is_empty())))
+            }
+            name @ ("op" | "deop" | "voice" | "devoice" | "mode" | "invite") => {
+                let Some(words) = commands::channel_command(name, rest, &active) else {
+                    model.note(&active, t("Something is missing in this command", "W tej komendzie czegoś brakuje").into());
+                    return false;
+                };
+                sender.send(Command::Raw(words[0].clone(), words[1..].to_vec()))
             }
             "msg" => match rest.split_once(' ') {
                 Some((target, body)) => split_message(body.trim(), MAX_MESSAGE_BYTES).into_iter().try_for_each(|part| {
@@ -1040,18 +1428,24 @@ impl App {
             // Leaving on purpose, so Luna must not connect again.
             "quit" => {
                 *wanted = false;
-                sender.send_quit(rest)
+                sender.send_quit(or(rest, or(&self.client.quit, QUIT)))
             }
             "part" if rest.is_empty() && is_channel(&active) => sender.send_part(&active),
             "" => { model.note(SERVER, t("Open a channel to write, or type /join #channel", "Otwórz kanał, żeby pisać, albo wpisz /join #kanał").into()); return false; }
             // Everything else (/join, /nick, /mode, ...) goes to the server as a raw command.
             command => match format!("{} {rest}\r\n", command.to_uppercase()).parse::<irc::proto::Message>() {
-                Ok(message) => sender.send(message),
+                Ok(message) => {
+                    model.sent_quietly(&message.command);
+                    sender.send(message)
+                }
                 Err(error) => { model.note(&active, format!("{}: {error}", t("Invalid command", "Nieprawidłowa komenda"))); return false; }
             },
         };
         match result {
-            Ok(()) => true,
+            Ok(()) => {
+                self.composer.reply = None;
+                true
+            }
             Err(error) => {
                 model.note(&active, format!("{}: {error}", t("Not sent", "Nie wysłano")));
                 false
@@ -1093,6 +1487,27 @@ async fn choose_file(kind: &'static str, endings: &'static [&'static str]) -> Op
 
 fn retry_delay(failures: usize) -> Duration {
     Duration::from_secs(RETRY_DELAYS[failures.min(RETRY_DELAYS.len() - 1)])
+}
+
+fn or<'a>(text: &'a str, other: &'a str) -> &'a str {
+    if text.is_empty() { other } else { text }
+}
+
+fn reply_message(chat: &str, id: Option<&str>, text: &str) -> irc::proto::Message {
+    let tags = id.map(|id| vec![irc::proto::message::Tag(reply::TAG.into(), Some(id.into()))]);
+    irc::proto::Message { tags, prefix: None, command: Command::PRIVMSG(chat.into(), text.into()) }
+}
+
+fn typing_message(chat: &str, state: &str) -> Result<irc::proto::Message, irc::proto::error::MessageParseError> {
+    let tags = vec![irc::proto::message::Tag("+typing".into(), Some(state.into()))];
+    irc::proto::Message::with_tags(Some(tags), None, "TAGMSG", vec![chat])
+}
+
+/// Scrolls the chat to a marked line, when there is one. `place` is 0 for the top and 0.5 for the middle.
+fn show_mark(id: &'static str, place: f32) -> Task<Message> {
+    iced::advanced::widget::operate(repaint::Find::new(LINES_ID, id, place)).then(|offset| {
+        operation::scroll_to(LINES_ID, scrollable::AbsoluteOffset { x: None, y: Some(offset) })
+    })
 }
 
 /// Scrolls the chat to its newest line and moves the cursor to the message field.

@@ -58,6 +58,27 @@ test('two people talk, get kicked and leave', async () => {
   ola.socket.destroy();
 });
 
+test('others see who is away', async () => {
+  const ewa = connect('ewa');
+  await ewa.expect(/ CAP \* LS :away-notify$/);
+  ewa.send('CAP REQ :away-notify\r\nCAP REQ :sasl\r\nJOIN #away');
+  await ewa.expect(/ ACK :away-notify$/);
+  await ewa.expect(/ NAK :sasl$/);
+  const iza = connect('iza');
+  await iza.expect(/ 376 /);
+  iza.send('AWAY :obiad\r\nJOIN #away');
+  await iza.expect(/ 306 iza /);
+  await ewa.expect(/^:iza!\S+ AWAY :obiad$/);
+  ewa.send('WHO iza\r\nPRIVMSG iza :hej');
+  await ewa.expect(/ 352 ewa \* iza localhost \S+ iza G :0 iza$/);
+  await ewa.expect(/ 301 ewa iza :obiad$/);
+  iza.send('AWAY');
+  await iza.expect(/ 305 iza /);
+  await ewa.expect(/^:iza!\S+ AWAY$/);
+  ewa.socket.destroy();
+  iza.socket.destroy();
+});
+
 test('a taken nick is refused and another one accepted', async () => {
   const first = connect('jan');
   await first.expect(/ 001 /);

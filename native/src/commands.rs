@@ -4,6 +4,7 @@
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+use crate::model::is_channel;
 use crate::view::t;
 
 /// Hints shown at once above the message field.
@@ -113,6 +114,59 @@ pub fn run(input: &str, commands: &[Custom]) -> Option<Vec<Action>> {
     Some(command.actions(args.unwrap_or_default()))
 }
 
+/// Commands of Luna itself, offered after those of the server.
+const OWN: [(&str, &str, &str); 14] = [
+    ("me", "Sends an action message: /me [text]", "Wysyła wiadomość w formie akcji: /me [tekst]"),
+    ("join", "Joins a channel: /join #channel [password]", "Dołącza do kanału: /join #kanał [hasło]"),
+    ("query", "Opens a private message conversation: /query [nickname] [message]", "Otwiera rozmowę prywatną: /query [nick] [wiadomość]"),
+    ("invite", "Invites a user to a channel: /invite <nickname> [#channel]", "Zaprasza użytkownika na kanał: /invite <nick> [#kanał]"),
+    ("mode", "Sets or queries channel modes: /mode [#channel] [flags] [params]", "Ustawia lub sprawdza tryby kanału: /mode [#kanał] [flagi] [parametry]"),
+    ("op", "Gives channel operator status to a user: /op [#channel] <nick...>", "Nadaje użytkownikowi status operatora: /op [#kanał] <nick...>"),
+    ("deop", "Removes channel operator status from a user: /deop [#channel] <nick...>", "Odbiera użytkownikowi status operatora: /deop [#kanał] <nick...>"),
+    ("voice", "Gives voice status to a user: /voice [#channel] <nick...>", "Nadaje użytkownikowi głos: /voice [#kanał] <nick...>"),
+    ("devoice", "Removes voice status from a user: /devoice [#channel] <nick...>", "Odbiera użytkownikowi głos: /devoice [#kanał] <nick...>"),
+    ("away", "Sets away status: /away [reason]", "Ustawia status nieobecności: /away [powód]"),
+    ("back", "Returns from away status: /back", "Wraca z nieobecności: /back"),
+    ("ignore", "Hides messages from a user or mask (without an argument: shows the list): /ignore [nick|nick!user@host]", "Ukrywa wiadomości użytkownika lub maski (bez argumentu: pokazuje listę): /ignore [nick|nick!user@host]"),
+    ("unignore", "Stops ignoring a user or mask: /unignore <nick|nick!user@host>", "Przestaje ignorować użytkownika lub maskę: /unignore <nick|nick!user@host>"),
+    ("list", "Shows the server's channel list: /list", "Pokazuje listę kanałów serwera: /list"),
+];
+
+/// Fills in the open channel where a command leaves it out. None when the command still makes no sense.
+pub fn channel_command(command: &str, rest: &str, channel: &str) -> Option<Vec<String>> {
+    let mut words: Vec<String> = rest.split_whitespace().map(String::from).collect();
+    let status = match command {
+        "op" => "+o",
+        "deop" => "-o",
+        "voice" => "+v",
+        "devoice" => "-v",
+        "mode" => "",
+        // The channel comes last here.
+        "invite" => {
+            if words.len() == 1 && is_channel(channel) {
+                words.push(channel.into());
+            }
+            return (words.len() == 2).then(|| [vec!["INVITE".into()], words].concat());
+        }
+        _ => return None,
+    };
+    let has_target = words.first().is_some_and(|word| if status.is_empty() { !word.starts_with(['+', '-']) } else { is_channel(word) });
+    if !has_target {
+        if !is_channel(channel) {
+            return None;
+        }
+        words.insert(0, channel.into());
+    }
+    if !status.is_empty() {
+        let count = words.len() - 1;
+        if count == 0 {
+            return None;
+        }
+        words.insert(1, format!("{}{}", &status[..1], status[1..].repeat(count)));
+    }
+    Some([vec!["MODE".into()], words].concat())
+}
+
 /// What can be completed: the new input and what it does.
 pub fn hints(input: &str, commands: &[Custom]) -> Vec<(String, String)> {
     let Some((name, args)) = split(input) else { return Vec::new() };
@@ -129,6 +183,10 @@ pub fn hints(input: &str, commands: &[Custom]) -> Vec<(String, String)> {
             hints.push((format!("/{trigger} "), command.about("")));
         }
     }
+    // The name can be complete already, but then it still tells what comes next.
+    let mut own: Vec<_> = OWN.iter().filter(|(own, ..)| args.is_none() && own.contains(&name) && !commands.iter().any(|custom| custom.trigger.eq_ignore_ascii_case(own))).collect();
+    own.sort_by_key(|(own, ..)| !own.starts_with(&name));
+    hints.extend(own.into_iter().map(|(own, en, pl)| (format!("/{own} "), t(en, pl).to_string())));
     hints.truncate(MAX_HINTS);
     hints
 }
@@ -231,6 +289,23 @@ mod tests {
         assert_eq!(inserted("/play ro"), ["/play rock"]);
         assert!(inserted("/play rock").is_empty() && inserted("/join #a").is_empty() && inserted("play").is_empty());
         assert!(hints("/play ro", &commands)[0].1.ends_with(": !play rock"));
+    }
+
+    #[test]
+    fn own_commands_come_after_those_of_the_server_and_know_the_channel() {
+        let names = |input| hints(input, &[message("Op", "x")]).into_iter().map(|(insert, _)| insert).collect::<Vec<_>>();
+        assert_eq!(names("/op"), ["/op ", "/deop "], "the own /op is replaced");
+        assert_eq!(names("/voi"), ["/voice ", "/devoice "]);
+        assert!(names("/voice al").is_empty());
+
+        let run = |command, rest, channel| channel_command(command, rest, channel).map(|words| words.join(" "));
+        assert_eq!(run("op", "a b", "#x").as_deref(), Some("MODE #x +oo a b"));
+        assert_eq!(run("devoice", "#y a", "#x").as_deref(), Some("MODE #y -v a"));
+        assert_eq!(run("mode", "+i", "#x").as_deref(), Some("MODE #x +i"));
+        assert_eq!(run("mode", "", "#x").as_deref(), Some("MODE #x"));
+        assert_eq!(run("mode", "me +x", "#x").as_deref(), Some("MODE me +x"));
+        assert_eq!(run("invite", "a", "#x").as_deref(), Some("INVITE a #x"));
+        assert_eq!([run("op", "", "#x"), run("op", "a", "bob"), run("invite", "a", ""), run("kick", "a", "#x")], [None, None, None, None]);
     }
 
     #[test]

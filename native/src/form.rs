@@ -9,6 +9,7 @@ use crate::alerts::Rules;
 use crate::commands::{Custom, Step};
 use crate::history::LunaFolder;
 use crate::media::{self, Picture};
+use crate::reply;
 use crate::servers::{self, Motd, Names, Server};
 use crate::view::t;
 
@@ -88,6 +89,7 @@ pub enum Edit {
     /// The second value: never on any server.
     Motd(Option<Motd>, bool),
     Names(Option<Names>),
+    Replies(Option<reply::Mode>),
     FoldImages(Option<bool>),
     Folder(Option<String>),
     /// An image file was chosen, or none.
@@ -104,8 +106,12 @@ pub enum Edit {
 }
 
 impl Form {
-    pub fn new(folders: Vec<LunaFolder>) -> Self {
-        let server = Server { id: servers::new_id(), ..Server::default() };
+    /// `nick` is empty when the user chose none for new servers.
+    pub fn new(folders: Vec<LunaFolder>, nick: &str) -> Self {
+        let mut server = Server { id: servers::new_id(), ..Server::default() };
+        if !nick.is_empty() {
+            server.nick = nick.to_string();
+        }
         Self { is_new: true, ..Self::edit_server(server, Rules::default(), folders) }
     }
 
@@ -179,6 +185,7 @@ impl Form {
                 self.draft.no_motd = nowhere;
             }
             Edit::Names(names) => server.names = names,
+            Edit::Replies(replies) => server.replies = replies,
             Edit::FoldImages(fold) => server.fold_images = fold,
             Edit::Folder(folder) => server.luna_logs = folder,
             Edit::Logo(Some(path)) => match media::read_logo(&path) {
@@ -301,7 +308,7 @@ mod tests {
 
     #[test]
     fn a_server_is_checked_and_tidied_before_it_is_saved() {
-        let mut form = Form::new(Vec::new());
+        let mut form = Form::new(Vec::new(), "");
         assert!(!form.is_changed());
         form.apply(Edit::Tls(true));
         assert_eq!(form.draft.port, "6697");
@@ -330,7 +337,7 @@ mod tests {
 
     #[test]
     fn commands_are_edited_and_unfinished_ones_are_not_lost_silently() {
-        let mut form = Form::new(Vec::new());
+        let mut form = Form::new(Vec::new(), "");
         form.apply(Edit::AddCommand);
         assert!(form.finish().unwrap().server.commands.is_empty(), "an untouched one does not count");
         enter(&mut form, Text::Trigger(0), "/my cmd");

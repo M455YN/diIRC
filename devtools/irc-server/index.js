@@ -19,6 +19,12 @@ export function createIrcServer(log = () => {}) {
   /** Everybody who shares a channel with the client, once each. */
   const neighbours = (client) => new Set(joined(client).flatMap((channel) => [...channel.members.keys()]));
 
+  /** Tells those who asked for `away-notify` that somebody is away or back. */
+  const awayLine = (client) => `:${client.mask()} AWAY${client.away ? ` :${client.away}` : ''}`;
+  const tellAway = (client, others) => {
+    for (const other of others) if (other !== client && other.awayNotify) other.send(awayLine(client));
+  };
+
   function leave(client, channel) {
     channel.members.delete(client);
     if (!channel.members.size) channels.delete(lower(channel.name));
@@ -83,9 +89,12 @@ export function createIrcServer(log = () => {}) {
     CAP(client, [sub, list]) {
       if (sub === 'LS') {
         client.negotiating = !client.registered;
-        client.send(`:${NAME} CAP * LS :`);
+        client.send(`:${NAME} CAP * LS :away-notify`);
       } else if (sub === 'REQ') {
-        client.send(`:${NAME} CAP ${client.nick || '*'} NAK :${list ?? ''}`);
+        const wanted = (list ?? '').trim();
+        const known = wanted === 'away-notify';
+        client.awayNotify ||= known;
+        client.send(`:${NAME} CAP ${client.nick || '*'} ${known ? 'ACK' : 'NAK'} :${wanted}`);
       } else if (sub === 'END') {
         client.negotiating = false;
         register(client);
@@ -124,6 +133,7 @@ export function createIrcServer(log = () => {}) {
         channels.set(lower(name), channel);
         channel.members.set(client, channel.members.size ? '' : '@');
         toChannel(channel, `:${client.mask()} JOIN ${channel.name}`);
+        if (client.away) tellAway(client, channel.members.keys());
         if (channel.topic) numeric(client, 332, `${channel.name} :${channel.topic}`);
         names(client, channel);
       }
@@ -177,16 +187,24 @@ export function createIrcServer(log = () => {}) {
       toChannel(channel, `:${client.mask()} MODE ${channel.name} ${mode} ${member.nick}`);
     },
     WHO(client, [name]) {
-      for (const [member, role] of channels.get(lower(name ?? ''))?.members ?? []) {
-        numeric(client, 352, `${name} ${member.user} localhost ${NAME} ${member.nick} H${role} :0 ${member.real}`);
+      const person = clients.get(lower(name ?? ''));
+      const found = person ? [[person, '']] : (channels.get(lower(name ?? ''))?.members ?? []);
+      for (const [member, role] of found) {
+        numeric(client, 352, `${person ? '*' : name} ${member.user} localhost ${NAME} ${member.nick} ${member.away ? 'G' : 'H'}${role} :0 ${member.real}`);
       }
       numeric(client, 315, `${name ?? '*'} :End of /WHO list`);
+    },
+    AWAY(client, [reason]) {
+      client.away = reason || '';
+      numeric(client, client.away ? 306 : 305, client.away ? ':You have been marked as being away' : ':You are no longer marked as being away');
+      tellAway(client, neighbours(client));
     },
     WHOIS(client, params) {
       const nick = params.at(-1) ?? '';
       const found = clients.get(lower(nick));
       if (found) {
         numeric(client, 311, `${found.nick} ${found.user} localhost * :${found.real}`);
+        if (found.away) numeric(client, 301, `${found.nick} :${found.away}`);
         const list = joined(found).map((channel) => channel.members.get(found) + channel.name);
         if (list.length) numeric(client, 319, `${found.nick} :${list.join(' ')}`);
       } else {
@@ -203,7 +221,10 @@ export function createIrcServer(log = () => {}) {
       const channel = channels.get(lower(target));
       const person = clients.get(lower(target));
       if (channel?.members.has(client)) toChannel(channel, line(channel.name), client);
-      else if (person) person.send(line(person.nick));
+      else if (person) {
+        person.send(line(person.nick));
+        if (person.away && command === 'PRIVMSG') numeric(client, 301, `${person.nick} :${person.away}`);
+      }
       else if (command === 'PRIVMSG') numeric(client, isChannel(target) ? 404 : 401, `${target} :Cannot send there`);
     }
   };

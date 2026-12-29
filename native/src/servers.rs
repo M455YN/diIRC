@@ -8,10 +8,12 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 
 use crate::commands::Custom;
+use crate::reply;
 
 const TRUSTED: &str = "trusted-sites.json";
 
 const CLIENT: &str = "client.json";
+const SERVERS: &str = "servers.json";
 
 /// Fields missing in an older file get their default value.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -44,10 +46,11 @@ pub struct Server {
     pub znc_times: bool,
     /// Commands run after connecting, one per line.
     pub startup: String,
-    /// What is None in these three comes from the settings of the client.
+    /// What is None in these four comes from the settings of the client.
     pub motd: Option<Motd>,
     pub names: Option<Names>,
     pub fold_images: Option<bool>,
+    pub replies: Option<reply::Mode>,
     /// Fingerprint of the message of the day that was shown last.
     pub motd_seen: Option<u64>,
     pub commands: Vec<Custom>,
@@ -76,6 +79,7 @@ impl Default for Server {
             motd: None,
             names: None,
             fold_images: None,
+            replies: None,
             motd_seen: None,
             commands: Vec::new(),
         }
@@ -113,16 +117,163 @@ pub enum Names {
     Username,
 }
 
+/// How the colours are chosen.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub enum Colors {
+    System,
+    Light,
+    Dark,
+    Oled,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub enum Language {
+    System,
+    English,
+    Polish,
+}
+
+/// How times are shown in the chat.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub enum Dates {
+    Default,
+    Iso,
+    Us,
+    European,
+    Time,
+    Custom,
+}
+
+impl Dates {
+    pub const ALL: [Self; 6] = [Self::Default, Self::Iso, Self::Us, Self::European, Self::Time, Self::Custom];
+
+    pub fn pattern(self, custom: &str) -> &str {
+        match self {
+            Self::Default => "d MMM yyyy, HH:mm",
+            Self::Iso => "yyyy-MM-dd HH:mm:ss",
+            Self::Us => "MM/dd/yyyy, h:mm a",
+            Self::European => "dd.MM.yyyy HH:mm",
+            Self::Time => "HH:mm:ss",
+            Self::Custom => custom,
+        }
+    }
+}
+
+/// When the state of the connection is shown.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub enum Status {
+    Always,
+    Problems,
+    Never,
+}
+
+/// How a nick completed with Tab is written.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub enum Completion {
+    Plain,
+    Colon,
+    Comma,
+    At,
+    Arrow,
+    Hyphen,
+    Brackets,
+    Custom,
+}
+
+impl Completion {
+    pub const ALL: [Self; 8] = [Self::Plain, Self::Colon, Self::Comma, Self::At, Self::Arrow, Self::Hyphen, Self::Brackets, Self::Custom];
+
+    pub fn write(self, nick: &str, custom: &str) -> String {
+        let pattern = match self {
+            Self::Plain => "{nick} ",
+            Self::Colon => "{nick}: ",
+            Self::Comma => "{nick}, ",
+            Self::At => "@{nick} ",
+            Self::Arrow => "{nick} > ",
+            Self::Hyphen => "{nick} - ",
+            Self::Brackets => "[{nick}] ",
+            Self::Custom if custom.contains("{nick}") => custom,
+            Self::Custom => "{nick}: ",
+        };
+        pattern.replace("{nick}", nick)
+    }
+}
+
+/// What happens with new versions at the start.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub enum Updates {
+    Install,
+    Ask,
+    Off,
+}
+
+/// A header sent only to addresses that start with `url`, for images behind a password.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct Header {
+    pub url: String,
+    pub name: String,
+    pub value: String,
+}
+
 /// Settings of the client, for all servers.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Client {
+    pub language: Language,
+    pub colors: Colors,
+    /// One dense line for every message.
+    pub compact: bool,
+    /// The size of messages with nothing but emoji; 0 shows them like other texts.
+    pub emoji_size: u8,
+    pub names: Names,
+    pub dates: Dates,
+    pub custom_date: String,
+    pub group_roles: bool,
+    /// The order of private conversations.
+    pub recent_first: bool,
+    pub unread_first: bool,
+    pub alphabetical: bool,
+    pub status: Status,
+
+    pub markdown: bool,
+    pub draft_preview: bool,
+    pub command_hints: bool,
+    pub completion: Completion,
+    pub custom_completion: String,
+    pub replies: reply::Mode,
+    /// For new servers.
+    pub nick: String,
+    pub quit: String,
+    pub away: String,
+    pub send_typing: bool,
+    pub confirm_leave: bool,
+
+    /// Which `events::Kind` are shown.
+    pub events: [bool; 5],
+    pub fold_events: bool,
+    pub highlight: bool,
+    pub words: Vec<String>,
+    pub ignored: Vec<String>,
+    pub scroll_to_new: bool,
+    pub motd: Motd,
+
+    pub ask_links: bool,
     /// Whether links show what is behind them, which tells their sites the address of this computer.
     pub previews: bool,
-    pub motd: Motd,
-    pub names: Names,
     pub fold_images: bool,
+    pub motd_previews: bool,
+    pub pages: bool,
     pub uploads: Uploads,
+    pub headers: Vec<Header>,
+
+    pub updates: Updates,
+}
+
+impl Client {
+    /// The words to mark, when that is turned on.
+    pub fn marked_words(&self) -> &[String] {
+        if self.highlight { &self.words } else { &[] }
+    }
 }
 
 /// Where attached files are sent.
@@ -152,7 +303,46 @@ pub enum Host {
 
 impl Default for Client {
     fn default() -> Self {
-        Self { previews: true, motd: Motd::Changed, names: Names::Nick, fold_images: false, uploads: Uploads::default() }
+        Self {
+            language: Language::System,
+            colors: Colors::Dark,
+            compact: false,
+            emoji_size: 42,
+            names: Names::Nick,
+            dates: Dates::Default,
+            custom_date: "yyyy/MM/dd HH:mm".into(),
+            group_roles: true,
+            recent_first: true,
+            unread_first: true,
+            alphabetical: false,
+            status: Status::Always,
+            markdown: true,
+            draft_preview: true,
+            command_hints: true,
+            completion: Completion::Plain,
+            custom_completion: "{nick}: ".into(),
+            replies: reply::Mode::Both,
+            nick: String::new(),
+            quit: String::new(),
+            away: String::new(),
+            send_typing: true,
+            confirm_leave: true,
+            events: [true; 5],
+            fold_events: true,
+            highlight: true,
+            words: Vec::new(),
+            ignored: Vec::new(),
+            scroll_to_new: false,
+            motd: Motd::Changed,
+            ask_links: true,
+            previews: true,
+            fold_images: false,
+            motd_previews: false,
+            pages: true,
+            uploads: Uploads::default(),
+            headers: Vec::new(),
+            updates: Updates::Ask,
+        }
     }
 }
 
@@ -181,7 +371,7 @@ pub fn new_id() -> String {
 /// Returns the servers, and a message when the file was unreadable. Such a file is kept under
 /// another name, so the next save does not destroy it.
 pub fn load(dir: &Path) -> (Vec<Server>, Option<String>) {
-    let path = dir.join("servers.json");
+    let path = dir.join(SERVERS);
     let error = match std::fs::read_to_string(&path) {
         Ok(json) => match serde_json::from_str(&json) {
             Ok(servers) => return (servers, None),
@@ -196,7 +386,7 @@ pub fn load(dir: &Path) -> (Vec<Server>, Option<String>) {
 }
 
 pub fn save(dir: &Path, servers: &[Server]) -> io::Result<()> {
-    write(dir, "servers.json", &serde_json::to_vec_pretty(servers)?)
+    write(dir, SERVERS, &serde_json::to_vec_pretty(servers)?)
 }
 
 /// An unreadable list only means that Luna asks again.
@@ -207,6 +397,17 @@ pub fn load_trusted(dir: &Path) -> BTreeSet<String> {
 
 pub fn save_trusted(dir: &Path, hosts: &BTreeSet<String>) -> io::Result<()> {
     write(dir, TRUSTED, &serde_json::to_vec_pretty(hosts)?)
+}
+
+/// Forgets all settings and servers. The history stays.
+pub fn reset(dir: &Path) -> io::Result<()> {
+    for name in [CLIENT, TRUSTED, crate::alerts::FILE, SERVERS] {
+        match std::fs::remove_file(dir.join(name)) {
+            Err(error) if error.kind() != io::ErrorKind::NotFound => return Err(error),
+            _ => {}
+        }
+    }
+    Ok(())
 }
 
 pub fn write(dir: &Path, name: &str, content: &[u8]) -> io::Result<()> {

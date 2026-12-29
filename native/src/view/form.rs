@@ -22,6 +22,7 @@ const PORT: Both = Both("Port", "Port");
 const PASSWORD: Both = Both("Password (optional)", "Hasło (opcjonalnie)");
 const USERNAME: Both = Both("Username (optional)", "Nazwa użytkownika (opcjonalnie)");
 const REAL_NAME: Both = Both("Real name (optional)", "Prawdziwe imię (opcjonalnie)");
+const REPLIES_TITLE: Both = Both("Reply format", "Format odpowiedzi");
 const NICKS: Both = Both("Nicknames", "Nicki");
 const TLS: Both = Both("Use TLS / SSL", "Użyj TLS / SSL");
 const HISTORY: Both = Both("Older history from Luna (optional)", "Starsza historia z Luny (opcjonalnie)");
@@ -31,7 +32,7 @@ const ZNC: Both = Both("Parse legacy ZNC timestamps", "Odczytuj stare znaczniki 
 const STARTUP: Both = Both("Commands on connect", "Komendy na start");
 
 /// What the search field finds, and where it is.
-const SEARCH: [(Both, Tab); 18] = [
+const SEARCH: [(Both, Tab); 19] = [
     (LOGO, Tab::Connection),
     (NAME, Tab::Connection),
     (HOST, Tab::Connection),
@@ -48,6 +49,7 @@ const SEARCH: [(Both, Tab); 18] = [
     (MOTD_TITLE, Tab::Chat),
     (NAMES_TITLE, Tab::Chat),
     (FOLD_TITLE, Tab::Chat),
+    (REPLIES_TITLE, Tab::Chat),
     (Both("Notifications", "Powiadomienia"), Tab::Notifications),
     (Both("Custom commands", "Własne komendy"), Tab::Commands),
 ];
@@ -60,22 +62,89 @@ fn input<'a>(hint: &str, value: &str, name: Text) -> text_input::TextInput<'a, M
     field(hint, value).font(if value.is_empty() { MEDIUM } else { SEMIBOLD }).on_input(move |value| edit(Edit::Text(name, value))).on_submit(Message::Save)
 }
 
-fn heading<'a>(label: &str) -> text::Text<'a> {
-    text(label.to_uppercase()).size(12).font(BOLD).color(ZINC_300)
+pub(super) fn heading<'a>(label: &str) -> text::Text<'a> {
+    text(label.to_uppercase()).size(12).font(BOLD).color(colors().body)
 }
 
-fn labelled<'a>(label: Both, content: impl Into<Element<'a, Message>>) -> iced::widget::Column<'a, Message> {
+pub(super) fn labelled<'a>(label: Both, content: impl Into<Element<'a, Message>>) -> iced::widget::Column<'a, Message> {
     column![heading(label.get()), content.into()].spacing(8)
 }
 
-fn small(label: &str) -> text::Text<'_> {
-    text(label).size(12).color(ZINC_400).wrapping(WRAP)
+pub(super) fn small(label: &str) -> text::Text<'_> {
+    text(label).size(12).color(colors().muted).wrapping(WRAP)
 }
 
 /// A button that is only an icon.
-fn action<'a>(image: &'static [u8], label: &'a str, message: Option<Message>) -> Element<'a, Message> {
-    let color = if message.is_some() { ZINC_400 } else { ZINC_600 };
+pub(super) fn action<'a>(image: &'static [u8], label: &'a str, message: Option<Message>) -> Element<'a, Message> {
+    let color = if message.is_some() { colors().muted } else { colors().solid };
     tooltip(button(icon(image, 16.0, color)).padding(4).style(flat(None, 4.0)).on_press_maybe(message), tip_box(label), tooltip::Position::Left).into()
+}
+
+/// The upper part of a large window, with a field to search in it.
+pub(super) fn top<'a>(title: &'a str, about: &'a str, query: &str, search: impl Fn(String) -> Message + 'a, can_close: bool) -> Element<'a, Message> {
+    let content = column![
+        text(title).size(24).font(BOLD).color(colors().title),
+        text(about).color(colors().muted).wrapping(WRAP),
+        space().height(8),
+        field(t("Search settings", "Szukaj w ustawieniach"), query).padding(9).on_input(search),
+    ];
+    let mut top = stack![container(content.spacing(4).align_x(Center)).padding(padding::all(24).bottom(20))];
+    if can_close {
+        let close = button(icon(X, 16.0, colors().muted)).padding(6).style(flat(None, 6.0)).on_press(Message::Cancel);
+        top = top.push(container(close).align_right(Fill).padding(12));
+    }
+    top.into()
+}
+
+/// The list of tabs next to what they show.
+pub(super) fn tabbed<'a>(tabs: impl Iterator<Item = (&'a str, &'static [u8], bool, Message)>, content: Element<'a, Message>) -> Element<'a, Message> {
+    let tabs = tabs.map(|(label, image, selected, message)| {
+        let color = if selected { colors().link } else { colors().body };
+        let content = row![icon(image, 16.0, color), text(label).font(SEMIBOLD).color(color)].spacing(10).align_y(Center);
+        button(content).width(Fill).padding([8, 12]).style(flat(selected.then_some(INDIGO.scale_alpha(0.2)), 6.0)).on_press(message).into()
+    });
+    let tabs = container(column(tabs).spacing(4)).padding(12).width(208).height(Fill).style(|_| container::background(colors().side));
+    let content = scroll(container(content).padding([16, 24])).height(Fill);
+    row![tabs, bar(1, Fill, colors().edge, border::radius(0)), content].height(Fill).into()
+}
+
+/// The settings that fit the search, each with its tab and what opens it.
+pub(super) fn found<'a>(query: &str, items: impl Iterator<Item = (&'a str, &'a str, Message)>) -> Element<'a, Message> {
+    let query = query.trim();
+    let items = items.filter(|(label, ..)| label.to_lowercase().contains(&query.to_lowercase()));
+    let rows: Vec<Element<'a, Message>> = items
+        .map(|(label, place, message)| {
+            let content = row![text(label).font(MEDIUM).color(colors().title).width(Fill), text(place).size(12).color(colors().muted)].align_y(Center);
+            button(content).width(Fill).padding([10, 12]).style(outlined).on_press(message).into()
+        })
+        .collect();
+    if rows.is_empty() {
+        let none = format!("{} \"{query}\".", t("No settings match", "Brak ustawień pasujących do"));
+        return container(text(none).color(colors().muted).wrapping(WRAP)).center_x(Fill).padding([32, 0]).into();
+    }
+    column(rows).spacing(8).into()
+}
+
+/// A field for a list with one entry in a line.
+pub(super) fn lines<'a>(content: &'a text_editor::Content, hint: &'a str, message: impl Fn(text_editor::Action) -> Message + 'a) -> Element<'a, Message> {
+    text_editor(content)
+        .placeholder(hint)
+        .on_action(message)
+        .font(Font::MONOSPACE)
+        .size(12)
+        .padding(10)
+        .height(90)
+        .style(|_, status| {
+            let focused = matches!(status, text_editor::Status::Focused { .. });
+            text_editor::Style {
+                background: colors().input.into(),
+                border: border::rounded(4).width(1).color(if focused { colors().accent } else { colors().line }),
+                placeholder: colors().muted,
+                value: colors().title,
+                selection: INDIGO.scale_alpha(0.6),
+            }
+        })
+        .into()
 }
 
 impl Form {
@@ -94,34 +163,17 @@ impl Form {
             )
         };
         let can_cancel = !app.sessions.is_empty();
-        let top = column![
-            text(title).size(24).font(BOLD).color(ZINC_100),
-            text(about).color(ZINC_400).wrapping(WRAP),
-            space().height(8),
-            field(t("Search settings", "Szukaj w ustawieniach"), &self.query).padding(9).on_input(|query| edit(Edit::Query(query))),
-        ];
-        let mut top = stack![container(top.spacing(4).align_x(Center)).padding(padding::all(24).bottom(20))];
-        if can_cancel {
-            let close = button(icon(X, 16.0, ZINC_400)).padding(6).style(flat(None, 6.0)).on_press(Message::Cancel);
-            top = top.push(container(close).align_right(Fill).padding(12));
-        }
-
         let searching = !self.query.trim().is_empty();
-        let tabs = column(TABS.map(|(tab, label, image)| {
-            let selected = tab == self.tab && !searching;
-            let color = if selected { color!(0xa5b4fc) } else { ZINC_300 };
-            let content = row![icon(image, 16.0, color), text(label.get()).font(SEMIBOLD).color(color)].spacing(10).align_y(Center);
-            button(content).width(Fill).padding([8, 12]).style(flat(selected.then_some(INDIGO.scale_alpha(0.2)), 6.0)).on_press(edit(Edit::Tab(tab))).into()
-        }));
-        let tabs = container(tabs.spacing(4)).padding(12).width(208).height(Fill).style(|_| container::background(SIDE));
-
         let content = match self.tab {
-            _ if searching => self.found(),
+            _ if searching => {
+                let place = |tab: &Tab| TABS.iter().find(|(id, ..)| id == tab).map_or("", |(_, label, _)| label.get());
+                found(&self.query, SEARCH.iter().map(|(label, tab)| (label.get(), place(tab), edit(Edit::Tab(*tab)))))
+            }
             Tab::Connection => self.connection(),
             Tab::Behavior => self.behavior(),
             Tab::Chat => self.chat(app),
             Tab::Notifications => {
-                let title = row![icon(BELL, 16.0, ZINC_200), text(t("Server notification overrides", "Nadpisania powiadomień serwera")).size(13).font(BOLD).color(ZINC_100)];
+                let title = row![icon(BELL, 16.0, colors().strong), text(t("Server notification overrides", "Nadpisania powiadomień serwera")).size(13).font(BOLD).color(colors().title)];
                 let rules = rules(self.draft.rules, Some(app.alerts.effective(&Scope::All)), true, true);
                 setting(column![title.spacing(8).align_y(Center), small(FROM_CLIENT.get()), rules].spacing(12)).into()
             }
@@ -129,22 +181,23 @@ impl Form {
         };
 
         let error = text(self.error.as_deref().unwrap_or_default()).size(12).color(ROSE).wrapping(WRAP);
-        let cancel = button(text(t("Cancel", "Anuluj")).font(SEMIBOLD).color(ZINC_300)).padding([10, 16]).style(flat(None, 6.0)).on_press(Message::Cancel);
+        let cancel = button(text(t("Cancel", "Anuluj")).font(SEMIBOLD).color(colors().body)).padding([10, 16]).style(flat(None, 6.0)).on_press(Message::Cancel);
         let save = button(text(save).font(SEMIBOLD)).padding([10, 24]).style(filled(color!(0x4f46e5), Color::WHITE)).on_press(Message::Save);
         let bottom = row![container(error).width(Fill)].push(can_cancel.then_some(cancel)).push(save).spacing(8).align_y(Center);
-        let bottom = container(bottom).padding([16, 24]).style(|_| container::background(SIDE).border(border::rounded(border::bottom(11))));
+        let bottom = container(bottom).padding([16, 24]).style(|_| container::background(colors().side).border(border::rounded(border::bottom(7))));
 
-        let line = || bar(Fill, 1, BORDER, border::radius(0));
-        let middle = row![tabs, bar(1, Fill, BORDER, border::radius(0)), scroll(container(content).padding([16, 24])).height(Fill)];
-        column![top, line(), middle.height(Fill), line(), bottom].into()
+        let line = || bar(Fill, 1, colors().edge, border::radius(0));
+        let tabs = TABS.iter().map(|(tab, label, image)| (label.get(), *image, *tab == self.tab && !searching, edit(Edit::Tab(*tab))));
+        let top = top(title, about, &self.query, |query| edit(Edit::Query(query)), can_cancel);
+        column![top, line(), tabbed(tabs, content), line(), bottom].into()
     }
 
     /// Asks what to do with the changes.
     pub fn unsaved(&self) -> Element<'_, Message> {
         let question = t("Save the changes to this server before closing?", "Zapisać zmiany w ustawieniach serwera przed zamknięciem?");
         column![
-            text(t("Unsaved changes", "Niezapisane zmiany")).size(20).font(BOLD).color(ZINC_100).width(Fill).align_x(Center),
-            text(question).color(ZINC_400).wrapping(WRAP).width(Fill).align_x(Center),
+            text(t("Unsaved changes", "Niezapisane zmiany")).size(20).font(BOLD).color(colors().title).width(Fill).align_x(Center),
+            text(question).color(colors().muted).wrapping(WRAP).width(Fill).align_x(Center),
             row![
                 space().width(Fill),
                 cancel(),
@@ -158,32 +211,15 @@ impl Form {
         .into()
     }
 
-    fn found(&self) -> Element<'_, Message> {
-        let query = self.query.trim().to_lowercase();
-        let mut list = column![].spacing(8);
-        let mut is_empty = true;
-        for (label, tab) in SEARCH.iter().filter(|(label, _)| label.get().to_lowercase().contains(&query)) {
-            is_empty = false;
-            let place = TABS.iter().find(|(id, ..)| id == tab).map_or("", |(_, label, _)| label.get());
-            let content = row![text(label.get()).font(MEDIUM).color(ZINC_100).width(Fill), text(place).size(12).color(ZINC_400)].align_y(Center);
-            list = list.push(button(content).width(Fill).padding([10, 12]).style(outlined).on_press(edit(Edit::Tab(*tab))));
-        }
-        if is_empty {
-            let none = format!("{} \"{}\".", t("No settings match", "Brak ustawień pasujących do"), self.query.trim());
-            list = list.push(container(text(none).color(ZINC_400).wrapping(WRAP)).center_x(Fill).padding([32, 0]));
-        }
-        list.into()
-    }
-
     fn connection(&self) -> Element<'_, Message> {
         let server = &self.draft.server;
         let logo: Element<'_, Message> = match &self.logo {
             Some(logo) => Show(logo).into(),
-            None => container(icon(SERVERS, 28.0, ZINC_400)).center(64).style(|_| container::background(ROUND).border(border::rounded(16))).into(),
+            None => container(icon(SERVERS, 28.0, colors().muted)).center(64).style(|_| container::background(colors().round).border(border::rounded(16))).into(),
         };
-        let choose = row![icon(IMAGE_PLUS, 16.0, ZINC_100), text(t("Choose image", "Wybierz obraz")).font(SEMIBOLD)].spacing(6).align_y(Center);
-        let choose = button(choose).padding([8, 12]).style(filled(color!(0x292524), ZINC_100)).on_press(Message::ChooseLogo);
-        let remove = button(row![icon(X, 16.0, ZINC_300), text(t("Remove", "Usuń")).font(MEDIUM).color(ZINC_300)].spacing(6).align_y(Center));
+        let choose = row![icon(IMAGE_PLUS, 16.0, colors().title), text(t("Choose image", "Wybierz obraz")).font(SEMIBOLD)].spacing(6).align_y(Center);
+        let choose = button(choose).padding([8, 12]).style(filled(colors().line, colors().title)).on_press(Message::ChooseLogo);
+        let remove = button(row![icon(X, 16.0, colors().body), text(t("Remove", "Usuń")).font(MEDIUM).color(colors().body)].spacing(6).align_y(Center));
         let remove = remove.padding([8, 12]).style(flat(None, 6.0)).on_press(edit(Edit::RemoveLogo));
         let choose = row![choose].push(server.logo.is_some().then_some(remove)).spacing(8);
         let logo = row![logo, column![choose, small(t("Stored on this device only.", "Zapisywane tylko na tym urządzeniu."))].spacing(6)].spacing(16).align_y(Center);
@@ -226,25 +262,9 @@ impl Form {
 
     fn behavior(&self) -> Element<'_, Message> {
         let server = &self.draft.server;
-        let editor = text_editor(&self.startup)
-            .placeholder(t("/msg NickServ IDENTIFY password", "/msg NickServ IDENTIFY hasło"))
-            .on_action(|action| edit(Edit::Startup(action)))
-            .font(Font::MONOSPACE)
-            .size(12)
-            .padding(10)
-            .height(90)
-            .style(|_, status| {
-                let focused = matches!(status, text_editor::Status::Focused { .. });
-                text_editor::Style {
-                    background: color!(0x0c0a09).into(),
-                    border: border::rounded(6).width(1).color(if focused { INDIGO } else { ZINC_700 }),
-                    placeholder: ZINC_400,
-                    value: ZINC_100,
-                    selection: INDIGO.scale_alpha(0.6),
-                }
-            });
+        let editor = lines(&self.startup, t("/msg NickServ IDENTIFY password", "/msg NickServ IDENTIFY hasło"), |action| edit(Edit::Startup(action)));
         let startup = column![
-            text(STARTUP.get()).font(SEMIBOLD).color(ZINC_200),
+            text(STARTUP.get()).font(SEMIBOLD).color(colors().strong),
             small(t(
                 "One per line, run after connecting and before the channels are joined: /msg NickServ IDENTIFY password, /mode MyNick +x, /wait 2 (pause in seconds). Lines starting with ; are ignored. Saved in plain text, like the server password.",
                 "Po jednej w linii, wykonywane po połączeniu i przed wejściem na kanały: /msg NickServ IDENTIFY hasło, /mode MójNick +x, /wait 2 (pauza w sekundach). Linie zaczynające się od ; są pomijane. Zapisane jawnym tekstem, tak jak hasło serwera.",
@@ -285,6 +305,8 @@ impl Form {
         let motd = pick(motd_choices(app.client.motd), &(server.motd, self.draft.no_motd), |(motd, nowhere)| edit(Edit::Motd(motd, nowhere)));
         let names = [Names::Nick, Names::RealName, Names::Username].map(|names| (Some(names), names_label(names).to_string()));
         let names = std::iter::once((None, from_app(names_label(app.client.names)))).chain(names).collect();
+        let replies = REPLY_MODES.map(|mode| (Some(mode), replies_label(mode).to_string()));
+        let replies = std::iter::once((None, from_app(replies_label(app.client.replies)))).chain(replies).collect();
         let fold = vec![
             (None, from_app(fold_label(app.client.fold_images))),
             (Some(false), t("Always expanded", "Zawsze rozwinięte").to_string()),
@@ -309,13 +331,22 @@ impl Form {
                 t("Choose default collapse state for image attachments and previews on this server.", "Wybierz domyślny stan zwinięcia załączników i podglądów obrazów na tym serwerze."),
                 pick(fold, &server.fold_images, |fold| edit(Edit::FoldImages(fold))).width(Fill),
             ),
+            card_with(
+                REPLY,
+                REPLIES_TITLE.get(),
+                t(
+                    "Choose how replies are sent to this server. Auto uses modern IRCv3 tags if supported and falls back to legacy inline quoting.",
+                    "Wybierz, jak wysyłać odpowiedzi na ten serwer. Auto używa nowoczesnych tagów IRCv3, jeśli są wspierane, w przeciwnym razie cytowania inline.",
+                ),
+                pick(replies, &server.replies, |mode| edit(Edit::Replies(mode))).width(Fill),
+            ),
         ]
         .spacing(16)
         .into()
     }
 
     fn commands(&self) -> Element<'_, Message> {
-        let load = row![icon(FILE_JSON, 14.0, ZINC_400), text(t("Load from JSON", "Wczytaj z JSON")).size(12).font(SEMIBOLD).color(ZINC_400)].spacing(4).align_y(Center);
+        let load = row![icon(FILE_JSON, 14.0, colors().muted), text(t("Load from JSON", "Wczytaj z JSON")).size(12).font(SEMIBOLD).color(colors().muted)].spacing(4).align_y(Center);
         let load = button(load).padding(4).style(flat(None, 4.0)).on_press(Message::ChooseCommands);
         let add = action(PLUS, t("Add a command", "Dodaj komendę"), Some(edit(Edit::AddCommand)));
         let mut list = column![
@@ -332,7 +363,7 @@ impl Form {
         .spacing(8);
         if self.draft.server.commands.is_empty() {
             let none = t("No custom commands. Click + to add one, or load a JSON file.", "Brak własnych komend. Kliknij +, aby dodać, lub wczytaj plik JSON.");
-            list = list.push(text(none).size(12).font(ITALIC).color(ZINC_500));
+            list = list.push(text(none).size(12).font(ITALIC).color(colors().faint));
         }
         for index in 0..self.draft.server.commands.len() {
             list = list.push(self.command(index));
@@ -342,10 +373,10 @@ impl Form {
 
     fn command(&self, index: usize) -> Element<'_, Message> {
         let command = &self.draft.server.commands[index];
-        let tiny = |label: &str| text(label.to_uppercase()).size(10).font(MEDIUM).color(ZINC_500);
+        let tiny = |label: &str| text(label.to_uppercase()).size(10).font(MEDIUM).color(colors().faint);
         let name = stack![
             input(t("command", "komenda"), &command.trigger, Text::Trigger(index)).padding(padding::all(10).left(24)),
-            container(text("/").color(ZINC_400)).padding(padding::left(12)).center_y(Fill),
+            container(text("/").color(colors().muted)).padding(padding::left(12)).center_y(Fill),
         ];
         let remove = action(TRASH, t("Remove command", "Usuń komendę"), Some(edit(Edit::RemoveCommand(index))));
         let mut content = column![tiny(t("Slash command", "Komenda ukośnikowa")), row![name, remove].spacing(8).align_y(Center)].spacing(8);
@@ -360,7 +391,7 @@ impl Form {
                 }
                 Step::OpenUrl { url } => (EXTERNAL, OPEN, input(t("https://example.com/search?q=$*", "https://example.com/szukaj?q=$*"), url, place).into()),
             };
-            let mark = container(icon(image, 16.0, color!(0xa5b4fc))).center(36).style(|_| container::background(INDIGO.scale_alpha(0.12)).border(border::rounded(6)));
+            let mark = container(icon(image, 16.0, colors().link)).center(36).style(|_| container::background(INDIGO.scale_alpha(0.12)).border(border::rounded(6)));
             let remove = (command.steps.len() > 1).then(|| edit(Edit::RemoveStep(index, number)));
             let remove = action(X, t("Remove step", "Usuń krok"), remove);
             content = content.push(row![tooltip(mark, tip_box(kind.get()), tooltip::Position::Top), fields, remove].spacing(8).align_y(Center));
@@ -373,16 +404,16 @@ impl Form {
             (EXTERNAL, OPEN, Step::OpenUrl { url: String::new() }),
         ];
         let add = steps.map(|(image, label, step)| {
-            let content = row![icon(image, 12.0, ZINC_300), text(label.get()).size(11).font(MEDIUM)].spacing(4).align_y(Center);
+            let content = row![icon(image, 12.0, colors().body), text(label.get()).size(11).font(MEDIUM)].spacing(4).align_y(Center);
             button(content).padding([4, 8]).style(outlined).on_press(edit(Edit::AddStep(index, step))).into()
         });
-        let add = row![text(t("Add step:", "Dodaj krok:")).size(11).color(ZINC_400)].extend(add);
+        let add = row![text(t("Add step:", "Dodaj krok:")).size(11).color(colors().muted)].extend(add);
         content = content.push(add.spacing(6).align_y(Center).wrap());
 
         let unfolded = self.unfolded.contains(&index);
         let details = row![
-            icon(if unfolded { CHEVRON_DOWN } else { CHEVRON_RIGHT }, 12.0, ZINC_400),
-            text(t("Description and suggestions", "Opis i podpowiedzi")).size(11).font(SEMIBOLD).color(ZINC_400),
+            icon(if unfolded { CHEVRON_DOWN } else { CHEVRON_RIGHT }, 12.0, colors().muted),
+            text(t("Description and suggestions", "Opis i podpowiedzi")).size(11).font(SEMIBOLD).color(colors().muted),
         ];
         content = content.push(button(details.spacing(4).align_y(Center)).padding([2, 4]).style(flat(None, 4.0)).on_press(edit(Edit::Details(index))));
         if unfolded {
