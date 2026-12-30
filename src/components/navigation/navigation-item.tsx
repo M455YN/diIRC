@@ -7,6 +7,7 @@ import { cn } from "@/lib/utils";
 import { ActionTooltip } from "@/components/action-tooltip";
 import { useMockStore, getServerSelfMember } from "@/lib/mock-store";
 import { useModalStore } from "@/hooks/use-modal-store";
+import { DEFAULT_SERVER_IMAGE } from "@/lib/server-logo";
 import {
   ContextMenu,
   ContextMenuContent,
@@ -176,7 +177,7 @@ export const NavigationItem = ({
                 !isIrcConnected && "opacity-60 grayscale contrast-75 hover:opacity-90 hover:grayscale-[50%] transition-all"
               )}>
                 <img
-                  src={imageUrl}
+                  src={imageUrl || DEFAULT_SERVER_IMAGE}
                   alt={name}
                   draggable={false}
                   className="w-full h-full object-cover pointer-events-none"

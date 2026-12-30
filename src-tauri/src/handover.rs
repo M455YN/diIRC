@@ -102,22 +102,23 @@ pub fn start_native(identifier: &str, version: &Version) -> bool {
     if !dir.join(USE_NATIVE).exists() {
         return false;
     }
-    native_program(&dir, version).is_ok_and(|program| stays(command(&program)))
+    native_program(&dir, version).is_ok_and(|program| stays(command(&program)).is_ok())
 }
 
 /// Whether the program starts and does not fail right away. Otherwise a broken native client would lock the user out of both.
 #[cfg(desktop)]
-fn stays(mut program: std::process::Command) -> bool {
-    let Ok(mut child) = program.spawn() else { return false };
+fn stays(mut program: std::process::Command) -> std::io::Result<()> {
+    let mut child = program.spawn()?;
     for _ in 0..20 {
         match child.try_wait() {
             // It ends without an error when its window was already open.
-            Ok(Some(status)) => return status.success(),
+            Ok(Some(status)) if status.success() => return Ok(()),
+            Ok(Some(status)) => return Err(std::io::Error::other(status.to_string())),
             Ok(None) => std::thread::sleep(Duration::from_millis(100)),
-            Err(_) => return true,
+            Err(_) => return Ok(()),
         }
     }
-    true
+    Ok(())
 }
 
 #[tauri::command]
@@ -193,7 +194,9 @@ pub async fn switch_to_native(app: AppHandle, irc: State<'_, IrcState>, logs: St
     // The servers need a moment to free the nick.
     tokio::time::sleep(Duration::from_millis(500)).await;
 
-    if let Err(error) = command(&program).spawn() {
+    let start = command(&program);
+    let started = tauri::async_runtime::spawn_blocking(move || stays(start)).await.map_err(std::io::Error::other).and_then(|result| result);
+    if let Err(error) = started {
         LEAVING.store(false, Ordering::Relaxed);
         let _ = tokio::fs::remove_file(&file).await;
         return Err(format!("{}: {error}", program.display()));
@@ -254,9 +257,9 @@ mod tests {
             program.args(["/c", line]);
             stays(program)
         };
-        assert!(!run("exit 101"));
-        assert!(run("exit 0"));
-        assert!(run("ping -n 4 127.0.0.1 >nul"));
-        assert!(!stays(std::process::Command::new("Z:/no/such/program.exe")));
+        assert!(run("exit 101").is_err());
+        assert!(run("exit 0").is_ok());
+        assert!(run("ping -n 4 127.0.0.1 >nul").is_ok());
+        assert!(stays(std::process::Command::new("Z:/no/such/program.exe")).is_err());
     }
 }

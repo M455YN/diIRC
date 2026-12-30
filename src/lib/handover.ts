@@ -301,8 +301,15 @@ export async function receiveHandover(): Promise<void> {
   }
 }
 
+/** Set once the user has decided about the native client, here or in the settings. */
+const DECIDED = "native-offer-answered";
+export const declineNative = () => localStorage.setItem(DECIDED, "1");
+/** Whether to ask. A new user, who has no server yet, first gets to know this client. */
+export const offersNative = () => isTauriEnvironment() && useMockStore.getState().servers.length > 0 && !localStorage.getItem(DECIDED);
+
 /** Closes this client and starts the native one. Rejects with "not_found" when it was never started on this computer. */
 export async function switchToNative(): Promise<void> {
+  localStorage.setItem(DECIDED, "1");
   const content = await buildHandover();
   flushStores();
   await invoke("switch_to_native", { content });

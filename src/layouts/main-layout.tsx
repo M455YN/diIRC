@@ -1,5 +1,6 @@
 import { useParams, Outlet, useNavigate, useLocation } from "react-router-dom";
 import { useEffect } from "react";
+import { NativeOffer } from "@/components/native-offer";
 import { NavigationSidebar } from "@/components/navigation/navigation-sidebar";
 import { ServerSidebar } from "@/components/server/server-sidebar";
 import { useMockStore } from "@/lib/mock-store";
@@ -74,6 +75,7 @@ export const MainLayout = () => {
       )}>
         <Outlet />
       </main>
+      <NativeOffer />
     </div>
   );
 };

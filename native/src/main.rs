@@ -841,6 +841,29 @@ mod tests {
     }
 
     #[test]
+    fn a_new_server_cannot_go_on_with_the_history_of_another_one() {
+        let root = std::env::temp_dir().join(format!("luna-histories-{}", servers::new_id()));
+        let servers =
+            r#"[{"id":"s","host":"h","port":1,"connect":false},{"id":"t","host":"h","port":2,"connect":false,"luna_logs":"old"}]"#;
+        std::fs::create_dir_all(root.join("luna-native")).unwrap();
+        std::fs::write(root.join("luna-native/servers.json"), servers).unwrap();
+        for id in ["s", "old", "removed"] {
+            let folder = root.join(handover::SHARED).join("logs").join(id);
+            std::fs::create_dir_all(&folder).unwrap();
+            std::fs::write(folder.join(format!("#{id}.log")), "").unwrap();
+        }
+        let mut app = App::load(root.clone());
+        let offered = |form: &Form| form.folders.iter().map(|folder| folder.id.clone()).collect::<Vec<_>>();
+        assert_eq!(offered(&app.new_form()), ["removed"]);
+        for (server, expected) in [(0, &["removed"][..]), (1, &["old", "removed"])] {
+            app.active = server;
+            let _ = app.update(Message::EditServer);
+            assert_eq!(offered(app.form.as_ref().unwrap()), expected);
+        }
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
     fn a_lost_connection_is_retried_less_and_less_often_but_not_after_disconnecting() {
         let root = std::env::temp_dir().join(format!("luna-app-{}", servers::new_id()));
         let server = r#"[{"id":"s","host":"h","port":1,"tls":false,"nick":"me","connect":true}]"#;

@@ -176,7 +176,8 @@ export function importedServer(raw: Json, id: string, profile: Profile): Server 
       .filter((c: any) => c && typeof c.name === "string")
       .map((c: any) => ({
         id: `channel-${uuidv4().slice(0, 8)}`,
-        name: c.name,
+        // The native client writes the `#`, here it is added on the screen. `##name` keeps both, one is not enough to join.
+        name: c.name.replace(/^#(?!#)/, ""),
         type: c.type ?? "TEXT",
         key: c.key,
         profileId: profile.id,

@@ -12,7 +12,7 @@ vi.hoisted(() => {
 vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn(async () => null) }));
 
 import { invoke } from "@tauri-apps/api/core";
-import { applyChanges, buildHandover, joinTwins, mergePatch } from "./handover";
+import { applyChanges, buildHandover, declineNative, joinTwins, mergePatch, offersNative } from "./handover";
 import { useMockStore } from "@/lib/mock-store";
 import { importedServer } from "@/lib/settings-transfer";
 import { useBookmarkStore } from "@/hooks/use-bookmark-store";
@@ -50,16 +50,16 @@ describe("handover", () => {
           chatRules: { "#a": { sound: "disabled" }, ala: { popup: "disabled" } },
           onConnectCommands: ["/mode ja +x", "/join #k tajne"],
         },
-        s2: { name: "Nowy", host: "n", port: 1, nicknames: ["ja"], channels: { "#x": true }, private: {} },
+        s2: { name: "Nowy", host: "n", port: 1, nicknames: ["ja"], channels: { "#x": true, "##y": true }, private: {} },
         s3: { nicknames: ["x"] },
         s4: { name: "Dom", host: "h", port: 6697, nicknames: ["ja"], channels: {} },
       },
     });
     expect(state().servers.map((s) => s.id)).toEqual(["s1", "s2"]);
     expect(server()).toMatchObject({ password: "pw", imageUrl: "https://example.org/a.png", nicknames: ["ja"], onConnectCommands: ["/mode ja +x"] });
-    expect(server().channels.map((c) => [c.name, c.key])).toEqual([["#a", undefined], ["#k", "tajne"], ["#b", undefined]]);
+    expect(server().channels.map((c) => [c.name, c.key])).toEqual([["a", undefined], ["k", "tajne"], ["b", undefined]]);
     expect(server().channels[0]).toEqual({ ...channelA, notificationSettings: { sound: "disabled" } });
-    expect(state().servers[1].channels[0].serverId).toBe("s2");
+    expect(state().servers[1].channels.map((c) => [c.name, c.serverId])).toEqual([["x", "s2"], ["##y", "s2"]]);
     expect(state().activeConversations.s1).toEqual(["s1:irc-ala"]);
     expect(state().historicalConversations.s1).toEqual(["old"]);
     expect(Object.values(state().conversationNotificationSettings)).toEqual([{ popup: "disabled" }]);
@@ -69,7 +69,7 @@ describe("handover", () => {
 
     applyChanges({ servers: { s1: { channels: { "#a": null }, private: { Ala: null } }, s2: null } });
     expect(state().servers.map((s) => s.id)).toEqual(["s1"]);
-    expect(server().channels.map((c) => c.name)).toEqual(["#k", "#b"]);
+    expect(server().channels.map((c) => c.name)).toEqual(["k", "b"]);
     expect(state().activeConversations.s1).toEqual([]);
   });
 
@@ -82,7 +82,7 @@ describe("handover", () => {
     expect(invoke).toHaveBeenCalledWith("handover_same_server", { old: "n1", new: "s1" });
     expect(state().servers.map((s) => s.id)).toEqual(["s1"]);
     expect(server()).toMatchObject({ password: "pw", nicknames: ["me"] });
-    expect(server().channels.map((c) => c.name)).toEqual(["#a", "#k", "#new"]);
+    expect(server().channels.map((c) => c.name)).toEqual(["a", "k", "new"]);
     expect(state().activeConversations.s1).toEqual(["s1:irc-ala"]);
     expect(useReactionStore.getState().byChat["s1|#a"]["bob|1f"]).toEqual({ "👍": ["ala", "me"], "🎉": ["me"] });
 
@@ -114,7 +114,7 @@ describe("handover", () => {
     });
     const { bookmarks } = useBookmarkStore.getState();
     expect(bookmarks).toHaveLength(2);
-    expect(bookmarks.find((b) => b.chatLabel === "#a")).toMatchObject({ path: `/servers/s1/channels/${server().channels[0].id}`, content: "raz\ndwa" });
+    expect(bookmarks.find((b) => b.chatLabel === "a")).toMatchObject({ path: `/servers/s1/channels/${server().channels[0].id}`, content: "raz\ndwa" });
 
     // What goes back is the same as what came, so the native client finds nothing removed.
     const { personal } = JSON.parse(await buildHandover());
@@ -127,11 +127,23 @@ describe("handover", () => {
     applyChanges({ servers: { s1: { private: { Ala: true }, chatRules: { "#a": { sound: "disabled" }, ala: { popup: "disabled" } } } } });
     const file = JSON.parse(await buildHandover());
     expect(file).toMatchObject({ format: "luna-irc-export", includesPasswords: true });
-    expect(file.servers[0]).toMatchObject({ id: "s1", password: "pw", channels: [{ name: "#a" }, { name: "#k", key: "tajne" }] });
+    expect(file.servers[0]).toMatchObject({ id: "s1", password: "pw", channels: [{ name: "a" }, { name: "k", key: "tajne" }] });
     expect(file.personal).toMatchObject({
       private: { s1: ["Ala"] },
       chatRules: { s1: { "#a": { sound: "disabled" }, ala: { popup: "disabled" } } },
       reactions: { "s1|#a": { "bob|1f": { "👍": { ala: true, me: true } } } },
     });
+  });
+
+  it("asks about the native client once, and only those who already use this one", () => {
+    expect(offersNative(), "in a browser").toBe(false);
+    vi.stubGlobal("window", { __TAURI_INTERNALS__: {} });
+    expect(offersNative()).toBe(true);
+    const { servers } = state();
+    useMockStore.setState({ servers: [] });
+    expect(offersNative()).toBe(false);
+    useMockStore.setState({ servers });
+    declineNative();
+    expect(offersNative()).toBe(false);
   });
 });

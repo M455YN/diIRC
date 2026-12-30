@@ -1,4 +1,16 @@
 {
+  "nativeOffer": {
+    "title": "Wypróbuj lżejszą Lunę",
+    "description": "Jest już natywna wersja Luny. Działa bez wbudowanej przeglądarki, więc zajmuje dużo mniej pamięci.",
+    "memory": "Zużycie RAM-u",
+    "current": "Obecna wersja",
+    "native": "Wersja natywna",
+    "mb": "ok. {{mb}} MB",
+    "measured": "Nasz pomiar na Windows 11, kanał z 500 wiadomościami.",
+    "data": "Wiadomości, notatki, zakładki, serwery i ustawienia przejdą z Tobą. Wersję w każdej chwili zmienisz w Ustawienia → Aplikacja.",
+    "stay": "Zostań przy obecnej",
+    "go": "Przejdź teraz"
+  },
   "settings": {
     "title": "Ustawienia",
     "description": "Zarządzaj preferencjami aplikacji, powiadomieniami, serwerami obrazów i regułami autoryzacji.",

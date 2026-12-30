@@ -1,4 +1,16 @@
 {
+  "nativeOffer": {
+    "title": "Try the lighter Luna",
+    "description": "There is now a native version of Luna. It runs without a built-in browser, so it uses much less memory.",
+    "memory": "Memory use",
+    "current": "This version",
+    "native": "Native version",
+    "mb": "about {{mb}} MB",
+    "measured": "Measured on Windows 11, in a channel with 500 messages.",
+    "data": "Your messages, notes, bookmarks, servers and settings come with you. You can change versions at any time in Settings → App.",
+    "stay": "Stay with this one",
+    "go": "Switch now"
+  },
   "settings": {
     "title": "Settings",
     "description": "Manage application preferences, notifications, image servers, and authorization rules.",

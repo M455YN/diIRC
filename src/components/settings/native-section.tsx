@@ -4,7 +4,7 @@ import { Zap } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { switchToNative } from "@/lib/handover";
 
-export const NativeSection = () => {
+export function useNativeStart() {
   const { t } = useTranslation();
   const [starting, setStarting] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -20,6 +20,13 @@ export const NativeSection = () => {
       setStarting(false);
     }
   };
+
+  return { start, starting, error };
+}
+
+export const NativeSection = () => {
+  const { t } = useTranslation();
+  const { start, starting, error } = useNativeStart();
 
   return (
     <div className="rounded-xl border border-zinc-200 dark:border-zinc-700/60 bg-zinc-50 dark:bg-[#2b2d31] p-4 shadow-sm space-y-3">

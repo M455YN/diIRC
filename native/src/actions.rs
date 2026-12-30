@@ -46,7 +46,7 @@ impl App {
             Message::EditServer => {
                 let server = self.sessions[self.active].server.clone();
                 let rules = self.alerts.own(&Scope::Server(server.id.clone()));
-                self.form = Some(Form::edit_server(server, rules, history::luna_folders(&self.luna_logs)));
+                self.form = Some(Form::edit_server(server.clone(), rules, self.free_histories(server.luna_logs.as_ref())));
             }
             Message::Form(edit) => {
                 if let Some(form) = &mut self.form {
@@ -684,7 +684,17 @@ impl App {
     }
 
     pub fn new_form(&self) -> Form {
-        Form::new(history::luna_folders(&self.luna_logs), &self.client.nick)
+        Form::new(self.free_histories(None), &self.client.nick)
+    }
+
+    /// The histories that no server writes to, such as those of removed servers, and the `chosen` one.
+    fn free_histories(&self, chosen: Option<&String>) -> Vec<history::LunaFolder> {
+        let mut folders = history::luna_folders(&self.luna_logs);
+        folders.retain(|folder| {
+            let mut servers = self.sessions.iter().map(|session| &session.server);
+            chosen == Some(&folder.id) || !servers.any(|server| server.id == folder.id || server.luna_logs.as_ref() == Some(&folder.id))
+        });
+        folders
     }
 
     fn submit_form(&mut self) -> Task<Message> {
