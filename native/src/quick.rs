@@ -84,7 +84,13 @@ pub fn find_messages(history: &History, server: &str, chats: Vec<String>, query:
     let mut found = Vec::new();
     for chat in chats {
         let hits = search::run(history, &chat, query, senders, true)?.hits.into_iter().take(MESSAGES);
-        found.extend(hits.map(|hit| Bookmark { server: server.to_string(), chat: chat.clone(), nick: hit.nick, time: hit.time, text: hit.text }));
+        found.extend(hits.map(|hit| Bookmark {
+            server: server.to_string(),
+            chat: chat.clone(),
+            nick: hit.nick,
+            time: hit.time,
+            text: hit.text,
+        }));
     }
     found.sort_by(|one, other| other.time.cmp(&one.time));
     found.truncate(MESSAGES);
@@ -114,7 +120,12 @@ mod tests {
 
     #[test]
     fn entries_are_found_by_any_part_of_their_name() {
-        let group = |group, labels: &[&str]| labels.iter().map(|label| Entry { group, label: label.to_string(), about: String::new(), message: Message::Menu }).collect::<Vec<_>>();
+        let group = |group, labels: &[&str]| {
+            labels
+                .iter()
+                .map(|label| Entry { group, label: label.to_string(), about: String::new(), message: Message::Menu })
+                .collect::<Vec<_>>()
+        };
         let all = || [group(Group::Channels, &["#rozmowy", "#Żaby", "#moja"]), group(Group::People, &["Tomek", "ola"])];
         let labels = |text: &str| find(all(), text).into_iter().map(|entry| entry.label).collect::<Vec<_>>();
         assert_eq!(labels(""), ["#rozmowy", "#Żaby", "#moja", "Tomek", "ola"]);

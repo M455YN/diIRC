@@ -54,7 +54,8 @@ impl Menu {
             });
         } else {
             let is_ignored = app.client.ignored.iter().any(|mask| mask.eq_ignore_ascii_case(nick));
-            let ignore = if is_ignored { t("Remove from ignored", "Usuń z ignorowanych") } else { t("Add to ignored", "Dodaj do ignorowanych") };
+            let ignore =
+                if is_ignored { t("Remove from ignored", "Usuń z ignorowanych") } else { t("Add to ignored", "Dodaj do ignorowanych") };
             entries.push(write(Both("Private message", "Prywatna wiadomość")));
             entries.push(entry(INFO, grey, t("Info (WHOIS)", "Informacje (WHOIS)").into(), act(Act::Whois)));
             entries.push(entry(EYE_OFF, grey, ignore.into(), Some(Message::Act(nick.into(), Act::Ignore(!is_ignored)))));
@@ -91,7 +92,10 @@ impl Menu {
         let channels: Vec<_> = model.invite_channels().map(|name| entry(HASH, grey, name.into(), act(Act::Invite(name.into())))).collect();
         let height = channels.len().max(1) as f32 * ENTRY + 2.0 * FRAME;
         let channels: Element<'a, Message> = if channels.is_empty() {
-            container(text(t("No channels available", "Brak dostępnych kanałów")).size(12).color(colors().faint)).height(ENTRY).padding([8, 8]).into()
+            container(text(t("No channels available", "Brak dostępnych kanałów")).size(12).color(colors().faint))
+                .height(ENTRY)
+                .padding([8, 8])
+                .into()
         } else {
             container(scroll(column(channels))).max_height(window.height - 2.0 * (MARGIN + FRAME)).into()
         };
@@ -106,23 +110,32 @@ impl Whois {
     pub fn view<'a>(&'a self, client: &Client) -> Element<'a, Message> {
         let middle = |label| container(text(label).color(colors().muted)).center_x(Fill).padding([24, 0]).into();
         let content: Element<'a, Message> = if !self.done {
-            middle(if self.is_late() { t("The server did not answer.", "Serwer nie odpowiedział.") } else { t("Asking the server...", "Pytam serwer...") })
+            middle(if self.is_late() {
+                t("The server did not answer.", "Serwer nie odpowiedział.")
+            } else {
+                t("Asking the server...", "Pytam serwer...")
+            })
         } else if self.facts.is_empty() {
             middle(t("No such user.", "Nie ma takiego użytkownika."))
         } else {
             let facts = self.facts.iter().map(|(known, value)| {
                 let value = if value.is_empty() { "-".into() } else { show(*known, value, client) };
                 let value = chat_text(vec![text::Span::new(value)], colors().body);
-                row![text(label(*known)).color(colors().muted).line_height(LINE).width(128), container(value).width(Fill)].spacing(12).into()
+                row![text(label(*known)).color(colors().muted).line_height(LINE).width(128), container(value).width(Fill)]
+                    .spacing(12)
+                    .into()
             });
             container(scroll(column(facts).spacing(6))).max_height(400).into()
         };
         column![
             text(format!("WHOIS: {}", self.nick)).size(18).font(BOLD).color(colors().title).wrapping(WRAP),
-            text(t("What the server knows about this user. Only the server sees the request.", "To, co serwer wie o tym użytkowniku. Zapytanie widzi tylko serwer."))
-                .size(12)
-                .color(colors().muted)
-                .wrapping(WRAP),
+            text(t(
+                "What the server knows about this user. Only the server sees the request.",
+                "To, co serwer wie o tym użytkowniku. Zapytanie widzi tylko serwer."
+            ))
+            .size(12)
+            .color(colors().muted)
+            .wrapping(WRAP),
             content,
             row![space().width(Fill), primary(t("Close", "Zamknij")).on_press(Message::Cancel)],
         ]

@@ -95,12 +95,17 @@ impl Negotiation {
                     self.waiting += names.len();
                     return Next { send: names.into_iter().map(request).collect(), problem: None };
                 }
-                if self.waiting > 0 { Next::default() } else { self.login() }
+                if self.waiting > 0 {
+                    Next::default()
+                } else {
+                    self.login()
+                }
             }
             Command::AUTHENTICATE(text) if text == "+" => {
                 let Some(Account { name, password }) = &self.account else { return Next::default() };
                 let login = BASE64.encode(format!("{name}\0{name}\0{password}"));
-                let mut pieces: Vec<&str> = login.as_bytes().chunks(PIECE).map(|piece| std::str::from_utf8(piece).unwrap_or_default()).collect();
+                let mut pieces: Vec<&str> =
+                    login.as_bytes().chunks(PIECE).map(|piece| std::str::from_utf8(piece).unwrap_or_default()).collect();
                 // The server waits for more after a full line.
                 if login.len() % PIECE == 0 {
                     pieces.push("+");
@@ -108,9 +113,10 @@ impl Negotiation {
                 Next { send: pieces.into_iter().map(|piece| Command::AUTHENTICATE(piece.into())).collect(), problem: None }
             }
             Command::Response(Response::RPL_SASLSUCCESS | Response::ERR_SASLALREADY, _) => self.end(None),
-            Command::Response(Response::ERR_NICKLOCKED | Response::ERR_SASLFAIL | Response::ERR_SASLTOOLONG | Response::ERR_SASLABORT, args) => {
-                self.end(args.last().cloned())
-            }
+            Command::Response(
+                Response::ERR_NICKLOCKED | Response::ERR_SASLFAIL | Response::ERR_SASLTOOLONG | Response::ERR_SASLABORT,
+                args,
+            ) => self.end(args.last().cloned()),
             Command::Response(Response::RPL_WELCOME, _) => {
                 // A server without capabilities, or one that did not wait.
                 let is_logged_out = self.account.is_some();
@@ -174,7 +180,8 @@ mod tests {
         assert_eq!(sent, ["CAP REQ :batch setname", "CAP END"]);
         assert_eq!(problem, None);
         assert_eq!(talk(None, &[":s CAP * LS :foo"]).0, ["CAP END"]);
-        let (sent, _) = talk(None, &[":s CAP * LS :batch setname", ":s CAP * NAK :batch setname", ":s CAP * ACK :batch", ":s CAP * NAK :setname"]);
+        let (sent, _) =
+            talk(None, &[":s CAP * LS :batch setname", ":s CAP * NAK :batch setname", ":s CAP * ACK :batch", ":s CAP * NAK :setname"]);
         assert_eq!(sent, ["CAP REQ :batch setname", "CAP REQ batch", "CAP REQ setname", "CAP END"]);
     }
 
@@ -191,7 +198,9 @@ mod tests {
         let long = "x".repeat(300 - 8);
         let (sent, _) = talk(Some(("ala", &long)), &begin);
         assert_eq!((sent[2].len(), sent[3].as_str()), ("AUTHENTICATE ".len() + 400, "AUTHENTICATE +"));
-        for (refused, answer) in [(":s CAP * LS :batch", ":s CAP * ACK :batch"), (":s 001 ala :hi", ""), (":s CAP * LS :sasl=EXTERNAL", ":s CAP * ACK :sasl")] {
+        for (refused, answer) in
+            [(":s CAP * LS :batch", ":s CAP * ACK :batch"), (":s 001 ala :hi", ""), (":s CAP * LS :sasl=EXTERNAL", ":s CAP * ACK :sasl")]
+        {
             let lines = [refused, answer];
             let (sent, problem) = talk(Some(("ala", "kot")), if answer.is_empty() { &lines[..1] } else { &lines });
             assert!(problem.is_some() && !sent.iter().any(|line| line.contains("PLAIN")), "{refused}: {sent:?}");

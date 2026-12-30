@@ -214,13 +214,15 @@ impl Form {
             }
             Edit::AddStep(command, step) => server.commands[command].steps.push(step),
             Edit::RemoveStep(command, step) => drop(server.commands[command].steps.remove(step)),
-            Edit::Commands(Some(path)) => match std::fs::read_to_string(path).map_err(|error| error.to_string()).and_then(|json| crate::commands::parse(&json)) {
-                Ok(commands) => {
-                    server.commands = commands;
-                    self.unfolded.clear();
+            Edit::Commands(Some(path)) => {
+                match std::fs::read_to_string(path).map_err(|error| error.to_string()).and_then(|json| crate::commands::parse(&json)) {
+                    Ok(commands) => {
+                        server.commands = commands;
+                        self.unfolded.clear();
+                    }
+                    Err(error) => self.error = Some(error),
                 }
-                Err(error) => self.error = Some(error),
-            },
+            }
             Edit::Logo(None) | Edit::Commands(None) => {}
         }
     }
@@ -287,7 +289,13 @@ impl Form {
         } else if server.username.contains(char::is_whitespace) {
             Some((Tab::Connection, t("Username cannot contain spaces.", "Nazwa użytkownika nie może zawierać spacji.")))
         } else if is_unfinished {
-            Some((Tab::Commands, t("Every command needs a name and at least one filled step.", "Każda komenda potrzebuje nazwy i choć jednego wypełnionego kroku.")))
+            Some((
+                Tab::Commands,
+                t(
+                    "Every command needs a name and at least one filled step.",
+                    "Każda komenda potrzebuje nazwy i choć jednego wypełnionego kroku.",
+                ),
+            ))
         } else {
             None
         };

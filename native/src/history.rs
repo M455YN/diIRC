@@ -221,7 +221,11 @@ fn write(entry: &Entry, own: bool) -> io::Result<String> {
     let some = |text: String| Some(text).filter(|text| !text.is_empty());
     let meta = Meta { m: entry.id.clone(), r: reply.id, rn: some(reply.nick), rp: some(reply.preview) };
     let room = if own && entry.id.is_none() { ROOM } else { 0 };
-    let meta = if room > 0 || entry.id.is_some() || entry.reply.is_some() { format!("{META}{}{:room$}", serde_json::to_string(&meta)?, "") } else { String::new() };
+    let meta = if room > 0 || entry.id.is_some() || entry.reply.is_some() {
+        format!("{META}{}{:room$}", serde_json::to_string(&meta)?, "")
+    } else {
+        String::new()
+    };
     Ok(format!("[{}] <{}> {text}{meta}\n", entry.time, entry.sender))
 }
 
@@ -254,7 +258,8 @@ fn merge_file(from: &Path, to: &Path) -> io::Result<()> {
     if !old.is_empty() {
         std::os::windows::fs::OpenOptionsExt::share_mode(File::options().read(true), 0).open(&path)?;
     }
-    let lines: Vec<(&[u8], Option<Entry>)> = old.split_inclusive(|byte| *byte == b'\n').map(|line| (line, parse(String::from_utf8_lossy(line).trim_end()))).collect();
+    let lines: Vec<(&[u8], Option<Entry>)> =
+        old.split_inclusive(|byte| *byte == b'\n').map(|line| (line, parse(String::from_utf8_lossy(line).trim_end()))).collect();
     // Without the space at the end, which `parse` above lost.
     let trimmed = |entry: &Entry| (entry.time.clone(), entry.sender.clone(), entry.text.trim_end().to_string());
     let seen: HashSet<_> = lines.iter().filter_map(|(_, entry)| entry.as_ref().map(trimmed)).collect();
@@ -443,7 +448,10 @@ mod tests {
         assert_eq!(texts(&history, "ala|", 100), ["hej"]);
         assert_eq!(texts(&history, "#other", 100), [""; 0]);
         let merged = "[2026-12-29 10:00:01] <bob> between\u{1e}{\"m\":\"b\"}\n";
-        assert_eq!(std::fs::read_to_string(shared.join("#Chan_x.log")).unwrap(), format!("{first}{merged}{last}[2026-12-29 10:00:03] <bob> a b\n"));
+        assert_eq!(
+            std::fs::read_to_string(shared.join("#Chan_x.log")).unwrap(),
+            format!("{first}{merged}{last}[2026-12-29 10:00:03] <bob> a b\n")
+        );
         assert_eq!(std::fs::read_to_string(old.join("#chan%2fx.log.before")).unwrap(), format!("{first}{last}"));
         assert_eq!(std::fs::read_to_string(old.join("#chan%2fx.log.merged")).unwrap(), own);
         std::fs::remove_dir_all(dir).unwrap();
@@ -486,7 +494,10 @@ mod tests {
         }
         history.confirm("bob|", "2026-12-29 10:00:01", "me", "nobody").unwrap();
         let after = std::fs::read_to_string(&path).unwrap();
-        assert_eq!((before.len(), before.find("[2026-12-29 10:00:01] <me> trzy")), (after.len(), after.find("[2026-12-29 10:00:01] <me> trzy")));
+        assert_eq!(
+            (before.len(), before.find("[2026-12-29 10:00:01] <me> trzy")),
+            (after.len(), after.find("[2026-12-29 10:00:01] <me> trzy"))
+        );
         let loaded: Vec<_> = history.load("bob|", 9).unwrap().into_iter().map(|entry| (entry.text, entry.id.unwrap())).collect();
         assert_eq!(loaded, [("raz dwa".into(), "id-1".into()), ("trzy".into(), "id-2".to_string())]);
         std::fs::remove_dir_all(dir).unwrap();

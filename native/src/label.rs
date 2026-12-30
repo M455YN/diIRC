@@ -78,7 +78,16 @@ impl<Message> Widget<Message, Theme, Renderer> for Label<'_> {
         })
     }
 
-    fn draw(&self, tree: &Tree, renderer: &mut Renderer, _: &Theme, _: &renderer::Style, layout: Layout<'_>, _: mouse::Cursor, viewport: &Rectangle) {
+    fn draw(
+        &self,
+        tree: &Tree,
+        renderer: &mut Renderer,
+        _: &Theme,
+        _: &renderer::Style,
+        layout: Layout<'_>,
+        _: mouse::Cursor,
+        viewport: &Rectangle,
+    ) {
         let state = tree.state.downcast_ref::<State>();
         let Some(look) = state.look.filter(|_| layout.bounds().intersects(viewport)) else { return };
         let mut paragraph = state.paragraph.borrow_mut();
@@ -86,7 +95,17 @@ impl<Message> Widget<Message, Theme, Renderer> for Label<'_> {
         renderer.fill_paragraph(paragraph, layout.position(), self.color, *viewport);
     }
 
-    fn update(&mut self, tree: &mut Tree, _: &Event, layout: Layout<'_>, _: mouse::Cursor, _: &Renderer, _: &mut dyn Clipboard, _: &mut Shell<'_, Message>, viewport: &Rectangle) {
+    fn update(
+        &mut self,
+        tree: &mut Tree,
+        _: &Event,
+        layout: Layout<'_>,
+        _: mouse::Cursor,
+        _: &Renderer,
+        _: &mut dyn Clipboard,
+        _: &mut Shell<'_, Message>,
+        viewport: &Rectangle,
+    ) {
         if !is_near(layout.bounds(), viewport) {
             *tree.state.downcast_mut::<State>().paragraph.get_mut() = None;
         }

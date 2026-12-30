@@ -7,15 +7,15 @@ use std::collections::HashSet;
 use std::mem;
 use std::path::Path;
 
-use iced::widget::pane_grid::{Axis, Configuration, Direction, DragEvent, Edge, Node, Pane, Region, ResizeEvent, State, Target};
 use iced::widget::operation;
+use iced::widget::pane_grid::{Axis, Configuration, Direction, DragEvent, Edge, Node, Pane, Region, ResizeEvent, State, Target};
 use iced::{Point, Rectangle, Size, Task};
 use serde::{Deserialize, Serialize};
 
 use crate::composer::Composer;
 use crate::model::SERVER;
-use crate::{servers, App, Message, Panel, INPUT_ID};
 use crate::view::t;
+use crate::{servers, App, Message, Panel, INPUT_ID};
 
 const FILE: &str = "tiles.json";
 /// The space between tiles, and the least width and height one can be dragged to.
@@ -155,7 +155,8 @@ impl App {
 
     /// The tiles as they were when the program was closed.
     pub fn load_tiles(&mut self, dir: &Path) {
-        let saved = std::fs::read_to_string(dir.join(FILE)).ok().and_then(|json| serde_json::from_str::<Option<Saved>>(&json).ok()).flatten();
+        let saved =
+            std::fs::read_to_string(dir.join(FILE)).ok().and_then(|json| serde_json::from_str::<Option<Saved>>(&json).ok()).flatten();
         let Some(saved) = saved else { return self.arrange() };
         if let Some(layout) = saved.restore(&|place| self.has_place(place)) {
             let grid = State::with_configuration(layout);
@@ -170,9 +171,13 @@ impl App {
 
     /// The size of everything between the side panels. The list of users is one of them until there are several tiles.
     pub fn chat_size(&self) -> Size {
-        let has_users = self.tiles.grid.len() == 1 && self.sessions.get(self.active).is_some_and(|session| !session.model.buffers[&session.model.active].members.is_empty());
+        let has_users = self.tiles.grid.len() == 1
+            && self.sessions.get(self.active).is_some_and(|session| !session.model.buffers[&session.model.active].members.is_empty());
         let panel = |panel, width, shown: bool| if shown && !self.hidden.contains(&panel) { width } else { 0.0 };
-        let width = self.size.width - panel(Panel::Servers, 72.0, true) - panel(Panel::Channels, 240.0, true) - panel(Panel::Users, 240.0, has_users);
+        let width = self.size.width
+            - panel(Panel::Servers, 72.0, true)
+            - panel(Panel::Channels, 240.0, true)
+            - panel(Panel::Users, 240.0, has_users);
         Size::new(width, self.size.height - HEADER)
     }
 
@@ -182,7 +187,8 @@ impl App {
         let panel = |panel, width| if self.hidden.contains(&panel) { 0.0 } else { width };
         let origin = Point::new(panel(Panel::Servers, 72.0) + panel(Panel::Channels, 240.0), HEADER);
         let regions = self.tiles.grid.layout().pane_regions(GAP, LEAST, self.chat_size());
-        let (pane, tile) = regions.into_iter().map(|(pane, tile)| (pane, tile + (origin - Point::ORIGIN))).find(|(_, tile)| tile.contains(at))?;
+        let (pane, tile) =
+            regions.into_iter().map(|(pane, tile)| (pane, tile + (origin - Point::ORIGIN))).find(|(_, tile)| tile.contains(at))?;
         let (x, y) = ((at.x - tile.x) / tile.width, (at.y - tile.y) / tile.height);
         let (width, height) = (tile.width / 2.0, tile.height / 2.0);
         const THIRD: f32 = 1.0 / 3.0;
@@ -255,7 +261,13 @@ impl App {
             return self.save_tiles();
         };
         let focused = self.tiles.focused;
-        let gone: Vec<_> = self.tiles.grid.iter().filter(|(pane, tile)| **pane != focused && !self.has_place(&tile.place)).map(|(pane, _)| *pane).collect();
+        let gone: Vec<_> = self
+            .tiles
+            .grid
+            .iter()
+            .filter(|(pane, tile)| **pane != focused && !self.has_place(&tile.place))
+            .map(|(pane, _)| *pane)
+            .collect();
         for pane in gone {
             self.tiles.grid.close(pane);
         }
@@ -456,7 +468,9 @@ mod tests {
             let part = app.tiles.grid.layout().pane_regions(GAP, LEAST, app.chat_size())[&tile];
             Point::new(312.0 + part.x + part.width * x, HEADER + part.y + part.height * y)
         };
-        let drag = |app: &mut App, name: &str, at| [Do::Lift(0, name.into(), at), Do::Drop].into_iter().for_each(|action| drop(app.update(Message::Tile(action))));
+        let drag = |app: &mut App, name: &str, at| {
+            [Do::Lift(0, name.into(), at), Do::Drop].into_iter().for_each(|action| drop(app.update(Message::Tile(action))))
+        };
         let mut moved = App::load(root.clone());
         let at = near(&moved, "#b", 0.1, 0.5);
         drag(&mut moved, "#c", at);

@@ -40,7 +40,9 @@ impl Step {
     fn tidy(&self) -> Option<Self> {
         let step = match self {
             Self::Message { text } => Self::Message { text: text.trim().into() },
-            Self::Mention { target, text } => Self::Mention { target: target.trim().trim_start_matches('@').into(), text: text.trim().into() },
+            Self::Mention { target, text } => {
+                Self::Mention { target: target.trim().trim_start_matches('@').into(), text: text.trim().into() }
+            }
             Self::OpenUrl { url } => Self::OpenUrl { url: url.trim().into() },
         };
         let (Self::Message { text: needed } | Self::Mention { target: needed, .. } | Self::OpenUrl { url: needed }) = &step;
@@ -78,7 +80,9 @@ impl Custom {
             }
             Step::OpenUrl { url } => {
                 let url = fill(url, args, encode);
-                let is_web = ["http://", "https://"].iter().any(|start| url.get(..start.len()).is_some_and(|begin| begin.eq_ignore_ascii_case(start)));
+                let is_web = ["http://", "https://"]
+                    .iter()
+                    .any(|start| url.get(..start.len()).is_some_and(|begin| begin.eq_ignore_ascii_case(start)));
                 is_web.then_some(Action::Open(url))
             }
         });
@@ -96,7 +100,11 @@ impl Custom {
             Action::Open(url) => format!("↗ {url}"),
         });
         let sends = format!("{}: {}", t("Sends", "Wysyła"), steps.collect::<Vec<_>>().join(" · "));
-        if self.description.is_empty() { sends } else { format!("{} · {sends}", self.description) }
+        if self.description.is_empty() {
+            sends
+        } else {
+            format!("{} · {sends}", self.description)
+        }
     }
 }
 
@@ -116,8 +124,30 @@ pub fn run(input: &str, commands: &[Custom]) -> Option<Vec<Action>> {
 
 /// Commands with a meaning of their own that need no hint. Extensions must not take them.
 const OTHERS: [&str; 24] = [
-    "msg", "motd", "quit", "part", "nick", "topic", "kick", "ban", "who", "whois", "whowas", "names", "notice", "privmsg", "oper", "pass", "user", "cap",
-    "authenticate", "ns", "nickserv", "cs", "chanserv", "identify",
+    "msg",
+    "motd",
+    "quit",
+    "part",
+    "nick",
+    "topic",
+    "kick",
+    "ban",
+    "who",
+    "whois",
+    "whowas",
+    "names",
+    "notice",
+    "privmsg",
+    "oper",
+    "pass",
+    "user",
+    "cap",
+    "authenticate",
+    "ns",
+    "nickserv",
+    "cs",
+    "chanserv",
+    "identify",
 ];
 
 pub fn is_taken(name: &str) -> bool {
@@ -130,15 +160,39 @@ const OWN: [(&str, &str, &str); 14] = [
     ("join", "Joins a channel: /join #channel [password]", "Dołącza do kanału: /join #kanał [hasło]"),
     ("query", "Opens a private message conversation: /query [nickname] [message]", "Otwiera rozmowę prywatną: /query [nick] [wiadomość]"),
     ("invite", "Invites a user to a channel: /invite <nickname> [#channel]", "Zaprasza użytkownika na kanał: /invite <nick> [#kanał]"),
-    ("mode", "Sets or queries channel modes: /mode [#channel] [flags] [params]", "Ustawia lub sprawdza tryby kanału: /mode [#kanał] [flagi] [parametry]"),
-    ("op", "Gives channel operator status to a user: /op [#channel] <nick...>", "Nadaje użytkownikowi status operatora: /op [#kanał] <nick...>"),
-    ("deop", "Removes channel operator status from a user: /deop [#channel] <nick...>", "Odbiera użytkownikowi status operatora: /deop [#kanał] <nick...>"),
+    (
+        "mode",
+        "Sets or queries channel modes: /mode [#channel] [flags] [params]",
+        "Ustawia lub sprawdza tryby kanału: /mode [#kanał] [flagi] [parametry]",
+    ),
+    (
+        "op",
+        "Gives channel operator status to a user: /op [#channel] <nick...>",
+        "Nadaje użytkownikowi status operatora: /op [#kanał] <nick...>",
+    ),
+    (
+        "deop",
+        "Removes channel operator status from a user: /deop [#channel] <nick...>",
+        "Odbiera użytkownikowi status operatora: /deop [#kanał] <nick...>",
+    ),
     ("voice", "Gives voice status to a user: /voice [#channel] <nick...>", "Nadaje użytkownikowi głos: /voice [#kanał] <nick...>"),
-    ("devoice", "Removes voice status from a user: /devoice [#channel] <nick...>", "Odbiera użytkownikowi głos: /devoice [#kanał] <nick...>"),
+    (
+        "devoice",
+        "Removes voice status from a user: /devoice [#channel] <nick...>",
+        "Odbiera użytkownikowi głos: /devoice [#kanał] <nick...>",
+    ),
     ("away", "Sets away status: /away [reason]", "Ustawia status nieobecności: /away [powód]"),
     ("back", "Returns from away status: /back", "Wraca z nieobecności: /back"),
-    ("ignore", "Hides messages from a user or mask (without an argument: shows the list): /ignore [nick|nick!user@host]", "Ukrywa wiadomości użytkownika lub maski (bez argumentu: pokazuje listę): /ignore [nick|nick!user@host]"),
-    ("unignore", "Stops ignoring a user or mask: /unignore <nick|nick!user@host>", "Przestaje ignorować użytkownika lub maskę: /unignore <nick|nick!user@host>"),
+    (
+        "ignore",
+        "Hides messages from a user or mask (without an argument: shows the list): /ignore [nick|nick!user@host]",
+        "Ukrywa wiadomości użytkownika lub maski (bez argumentu: pokazuje listę): /ignore [nick|nick!user@host]",
+    ),
+    (
+        "unignore",
+        "Stops ignoring a user or mask: /unignore <nick|nick!user@host>",
+        "Przestaje ignorować użytkownika lub maskę: /unignore <nick|nick!user@host>",
+    ),
     ("list", "Shows the server's channel list: /list", "Pokazuje listę kanałów serwera: /list"),
 ];
 
@@ -193,10 +247,17 @@ pub fn hints<'a>(input: &str, commands: &[Custom], more: impl Iterator<Item = (&
             hints.push((format!("/{trigger} "), command.about("")));
         }
     }
-    let more = more.filter(|(other, _)| args.is_none() && other.contains(&name) && !commands.iter().any(|custom| custom.trigger.eq_ignore_ascii_case(other)));
+    let more = more.filter(|(other, _)| {
+        args.is_none() && other.contains(&name) && !commands.iter().any(|custom| custom.trigger.eq_ignore_ascii_case(other))
+    });
     hints.extend(more.map(|(name, about)| (format!("/{name} "), about.to_string())));
     // The name can be complete already, but then it still tells what comes next.
-    let mut own: Vec<_> = OWN.iter().filter(|(own, ..)| args.is_none() && own.contains(&name) && !commands.iter().any(|custom| custom.trigger.eq_ignore_ascii_case(own))).collect();
+    let mut own: Vec<_> = OWN
+        .iter()
+        .filter(|(own, ..)| {
+            args.is_none() && own.contains(&name) && !commands.iter().any(|custom| custom.trigger.eq_ignore_ascii_case(own))
+        })
+        .collect();
     own.sort_by_key(|(own, ..)| !own.starts_with(&name));
     hints.extend(own.into_iter().map(|(own, en, pl)| (format!("/{own} "), t(en, pl).to_string())));
     hints.truncate(MAX_HINTS);
@@ -236,7 +297,13 @@ fn fill(text: &str, args: &str, encode: fn(&str) -> String) -> String {
 
 /// Makes a text safe inside an address, like `encodeURIComponent`.
 fn encode(text: &str) -> String {
-    let byte = |byte: u8| if byte.is_ascii_alphanumeric() || b"-_.!~*'()".contains(&byte) { char::from(byte).to_string() } else { format!("%{byte:02X}") };
+    let byte = |byte: u8| {
+        if byte.is_ascii_alphanumeric() || b"-_.!~*'()".contains(&byte) {
+            char::from(byte).to_string()
+        } else {
+            format!("%{byte:02X}")
+        }
+    };
     text.bytes().map(byte).collect()
 }
 
@@ -253,13 +320,22 @@ pub fn parse(json: &str) -> Result<Vec<Custom>, String> {
     };
     let command = |value: &Value| {
         let steps = value.get("steps").and_then(Value::as_array).filter(|steps| !steps.is_empty());
-        let steps = steps.map_or_else(|| vec![Step::Message { text: text(value, &["message", "sends", "text"]) }], |steps| steps.iter().map(step).collect());
+        let steps = steps.map_or_else(
+            || vec![Step::Message { text: text(value, &["message", "sends", "text"]) }],
+            |steps| steps.iter().map(step).collect(),
+        );
         let suggestions = match value.get("suggestions").or(value.get("args")).or(value.get("options")) {
             Some(Value::Array(list)) => list.iter().filter_map(Value::as_str).collect::<Vec<_>>().join(", "),
             Some(Value::String(text)) => text.clone(),
             _ => String::new(),
         };
-        Custom { trigger: text(value, &["trigger", "slash", "name"]), description: text(value, &["description", "desc"]), suggestions, steps }.tidy()
+        Custom {
+            trigger: text(value, &["trigger", "slash", "name"]),
+            description: text(value, &["description", "desc"]),
+            suggestions,
+            steps,
+        }
+        .tidy()
     };
     let commands: Vec<Custom> = list.iter().filter_map(command).collect();
     if commands.is_empty() {
@@ -281,7 +357,10 @@ mod tests {
         let steps = r#"[{"type":"message","text":"Hi $1, $3!"},{"type":"mention","target":"@$2"},{"type":"openUrl","url":"https://a.pl/?q=$*"},{"type":"openUrl","url":"file:///c"}]"#;
         let commands = parse(&format!(r#"{{"trigger":"/Hey","steps":{steps}}}"#)).unwrap();
         let send = |text: &str| Action::Send(text.into());
-        assert_eq!(run("/hey ala bób", &commands), Some(vec![send("Hi ala, !"), send("@bób"), Action::Open("https://a.pl/?q=ala%20b%C3%B3b".into())]));
+        assert_eq!(
+            run("/hey ala bób", &commands),
+            Some(vec![send("Hi ala, !"), send("@bób"), Action::Open("https://a.pl/?q=ala%20b%C3%B3b".into())])
+        );
         assert_eq!(run("/hello ala", &commands), None);
         assert_eq!(run("hey", &commands), None);
 
@@ -305,7 +384,9 @@ mod tests {
 
     #[test]
     fn own_commands_come_after_those_of_the_server_and_know_the_channel() {
-        let names = |input| hints(input, &[message("Op", "x")], [("paste", "p")].into_iter()).into_iter().map(|(insert, _)| insert).collect::<Vec<_>>();
+        let names = |input| {
+            hints(input, &[message("Op", "x")], [("paste", "p")].into_iter()).into_iter().map(|(insert, _)| insert).collect::<Vec<_>>()
+        };
         assert_eq!(names("/op"), ["/op ", "/deop "], "the own /op is replaced");
         assert_eq!(names("/voi"), ["/voice ", "/devoice "]);
         assert!(names("/voice al").is_empty());

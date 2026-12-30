@@ -79,7 +79,10 @@ pub fn read_manifest(source: &str) -> Result<Manifest, String> {
     let manifest: Manifest = serde_json::from_str(json.trim()).map_err(|error| format!("Invalid manifest: {error}"))?;
 
     let id = &manifest.id;
-    if !(2..=40).contains(&id.len()) || id.starts_with('-') || !id.bytes().all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-') {
+    if !(2..=40).contains(&id.len())
+        || id.starts_with('-')
+        || !id.bytes().all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-')
+    {
         return Err("Manifest id must be 2-40 characters: lowercase letters, digits and dashes".into());
     }
     if manifest.name.trim().is_empty() || manifest.name.len() > 60 || manifest.version.trim().is_empty() || manifest.version.len() > 24 {
@@ -90,7 +93,8 @@ pub fn read_manifest(source: &str) -> Result<Manifest, String> {
     }
     let is_host = |entry: &String| {
         let (host, port) = entry.split_once(':').map_or((entry.as_str(), None), |(host, port)| (host, Some(port)));
-        let is_name = !host.is_empty() && host.len() <= 253 && host.bytes().all(|byte| byte.is_ascii_alphanumeric() || b".-".contains(&byte));
+        let is_name =
+            !host.is_empty() && host.len() <= 253 && host.bytes().all(|byte| byte.is_ascii_alphanumeric() || b".-".contains(&byte));
         is_name && port.is_none_or(|port| port.parse::<u16>().is_ok())
     };
     if manifest.permissions.network.len() > 10 || !manifest.permissions.network.iter().all(is_host) {
@@ -204,16 +208,28 @@ impl Dialog {
         let mut fields = Vec::new();
         for field in list("fields", 5) {
             let name = cut(&field["name"], 32);
-            let is_name = !name.is_empty() && !name.starts_with(|c: char| c.is_ascii_digit()) && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_');
+            let is_name = !name.is_empty()
+                && !name.starts_with(|c: char| c.is_ascii_digit())
+                && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_');
             if !is_name {
                 return Err("Invalid dialog field name".into());
             }
             let value = cut(&field["value"], MAX_TEXT);
             let value = if field["type"] == "textarea" { Text::Lines(text_editor::Content::with_text(&value)) } else { Text::Line(value) };
-            fields.push(Field { name, label: cut(&field["label"], 80), placeholder: cut(&field["placeholder"], 120), required: field["required"] == true, value });
+            fields.push(Field {
+                name,
+                label: cut(&field["label"], 80),
+                placeholder: cut(&field["placeholder"], 120),
+                required: field["required"] == true,
+                value,
+            });
         }
         let or = |text: String, other: &str| if text.is_empty() { other.to_string() } else { text };
-        let buttons = list("buttons", 4).map(|button| Button { id: or(cut(&button["id"], 20), "ok"), label: or(cut(&button["label"], 30), "OK"), primary: button["primary"] == true });
+        let buttons = list("buttons", 4).map(|button| Button {
+            id: or(cut(&button["id"], 20), "ok"),
+            label: or(cut(&button["label"], 30), "OK"),
+            primary: button["primary"] == true,
+        });
         let mut buttons: Vec<Button> = buttons.collect();
         if buttons.is_empty() {
             buttons.push(Button { id: "ok".into(), label: "OK".into(), primary: true });
@@ -265,7 +281,11 @@ impl Dialog {
 
     /// What the copy button copies.
     pub fn copied_text(&self) -> &str {
-        if self.copy.is_empty() { &self.link } else { &self.copy }
+        if self.copy.is_empty() {
+            &self.link
+        } else {
+            &self.copy
+        }
     }
 }
 
@@ -418,7 +438,9 @@ impl Extensions {
 
     fn save(&mut self) {
         let json = serde_json::to_vec_pretty(&self.saved).unwrap_or_default();
-        self.error = servers::write(&self.dir, FILE, &json).err().map(|error| format!("{}: {error}", t("Settings not saved", "Nie zapisano ustawień")));
+        self.error = servers::write(&self.dir, FILE, &json)
+            .err()
+            .map(|error| format!("{}: {error}", t("Settings not saved", "Nie zapisano ustawień")));
     }
 
     fn install(&mut self, found: Found) -> Result<(), String> {
@@ -475,7 +497,11 @@ impl Extensions {
 
     fn show(&mut self, dialog: Dialog) -> Task<Message> {
         self.dialogs.push_back(dialog);
-        if self.dialogs.len() == 1 { operation::focus(FIELD_ID) } else { Task::none() }
+        if self.dialogs.len() == 1 {
+            operation::focus(FIELD_ID)
+        } else {
+            Task::none()
+        }
     }
 
     fn request(&self, call: Call, request: Request) -> Task<Message> {
@@ -483,7 +509,9 @@ impl Extensions {
         // Only what the extension names and the user approved.
         let allowed = manifest.permissions.network.iter().filter(|host| state.network.contains(host)).cloned().collect();
         let pin = state.pins.get(&net::host(&request.url)).cloned();
-        Task::perform(net::request(request.clone(), allowed, pin), move |result| Message::Extension(Do::Responded((call.clone(), request.clone(), result).into())))
+        Task::perform(net::request(request.clone(), allowed, pin), move |result| {
+            Message::Extension(Do::Responded((call.clone(), request.clone(), result).into()))
+        })
     }
 
     fn call(&mut self, call: Call, method: &str, params: &Value) -> Task<Message> {
@@ -494,7 +522,12 @@ impl Extensions {
                 self.problems.insert(call.id.clone(), cut(&params["text"], 500));
                 Ok(Value::Null)
             }
-            "settings.get" => Ok(manifest.settings.iter().map(|setting| (setting.key.clone(), self.value(&call.id, setting))).collect::<Map<_, _>>().into()),
+            "settings.get" => Ok(manifest
+                .settings
+                .iter()
+                .map(|setting| (setting.key.clone(), self.value(&call.id, setting)))
+                .collect::<Map<_, _>>()
+                .into()),
             "commands.register" => self.register(&call.id, params).map(|()| Value::Null),
             "ui.dialog" => match Dialog::read(&manifest.name, params, self.chats.get(&call.id).cloned(), Then::Answer(call.clone())) {
                 Ok(dialog) => return self.show(dialog),
@@ -512,7 +545,9 @@ impl Extensions {
 
     fn register(&mut self, id: &str, params: &Value) -> Result<(), String> {
         let name = cut(&params["name"], 21).to_lowercase();
-        let is_name = (1..=20).contains(&name.len()) && name.starts_with(|c: char| c.is_ascii_lowercase()) && name.bytes().all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || b"-_".contains(&byte));
+        let is_name = (1..=20).contains(&name.len())
+            && name.starts_with(|c: char| c.is_ascii_lowercase())
+            && name.bytes().all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || b"-_".contains(&byte));
         if !is_name {
             return Err("Command names are lowercase letters, digits, - and _ (up to 20)".into());
         }
@@ -546,7 +581,9 @@ impl Extensions {
         }
         self.loading = true;
         self.store_error = None;
-        Task::perform(store::browse(place.clone(), self.saved.store_pin.clone()), move |found| Message::Extension(Do::Browsed(place.clone(), found)))
+        Task::perform(store::browse(place.clone(), self.saved.store_pin.clone()), move |found| {
+            Message::Extension(Do::Browsed(place.clone(), found))
+        })
     }
 
     /// Closes the shown dialog with one of its buttons.
@@ -572,7 +609,10 @@ impl Extensions {
                 self.request(call, request)
             }
             Then::Trust { call, host, .. } => {
-                self.answer(&call, Err(t("The certificate of {} was not trusted.", "Nie zaufano certyfikatowi serwera {}.").replace("{}", &host)));
+                self.answer(
+                    &call,
+                    Err(t("The certificate of {} was not trusted.", "Nie zaufano certyfikatowi serwera {}.").replace("{}", &host)),
+                );
                 Task::none()
             }
             Then::TrustStore(pin) if is_yes => {
@@ -648,14 +688,24 @@ impl App {
                         }
                         let Some(name) = extensions.manifest(&call.id).map(|manifest| manifest.name.clone()) else { return Task::none() };
                         let (title, text) = trust(&name, &host, &pin);
-                        return extensions.show(Dialog::ask(&name, title, text, t("Trust", "Zaufaj"), Then::Trust { call, request, host, pin }));
+                        return extensions.show(Dialog::ask(
+                            &name,
+                            title,
+                            text,
+                            t("Trust", "Zaufaj"),
+                            Then::Trust { call, request, host, pin },
+                        ));
                     }
                 }
             }
             Do::Enable(id, enabled) => {
                 extensions.saved.states.entry(id.clone()).or_default().enabled = enabled;
                 extensions.save();
-                if enabled { extensions.start(&id) } else { extensions.stop(&id) }
+                if enabled {
+                    extensions.start(&id)
+                } else {
+                    extensions.stop(&id)
+                }
             }
             Do::Set(id, key, value) => {
                 extensions.saved.states.entry(id).or_default().settings.insert(key, *value);
@@ -701,7 +751,9 @@ impl App {
             }
             Do::ChooseFolder => {
                 let folder = async { rfd::AsyncFileDialog::new().pick_folder().await.map(|folder| folder.path().display().to_string()) };
-                return Task::perform(folder, |folder| folder).and_then(|folder| Task::done(Message::Extension(Do::Place(folder))).chain(Task::done(Message::Extension(Do::Browse))));
+                return Task::perform(folder, |folder| folder).and_then(|folder| {
+                    Task::done(Message::Extension(Do::Place(folder))).chain(Task::done(Message::Extension(Do::Browse)))
+                });
             }
             Do::Browse => return extensions.browse(),
             Do::Browsed(place, result) => {
@@ -731,12 +783,16 @@ impl App {
                 return found.map_or_else(Task::none, |found| extensions.ask_install(found));
             }
             Do::Type(index, text) => {
-                if let Some(Field { value: Text::Line(value), .. }) = extensions.dialogs.front_mut().and_then(|dialog| dialog.fields.get_mut(index)) {
+                if let Some(Field { value: Text::Line(value), .. }) =
+                    extensions.dialogs.front_mut().and_then(|dialog| dialog.fields.get_mut(index))
+                {
                     *value = text;
                 }
             }
             Do::Edit(index, action) => {
-                if let Some(Field { value: Text::Lines(content), .. }) = extensions.dialogs.front_mut().and_then(|dialog| dialog.fields.get_mut(index)) {
+                if let Some(Field { value: Text::Lines(content), .. }) =
+                    extensions.dialogs.front_mut().and_then(|dialog| dialog.fields.get_mut(index))
+                {
                     content.perform(action);
                 }
             }
@@ -748,7 +804,14 @@ impl App {
                 }
             }
             Do::Send => {
-                let Some((chat, text)) = extensions.dialogs.front().filter(|dialog| dialog.sent != Some(true)).and_then(|dialog| Some((dialog.chat.clone()?, dialog.send.clone()))) else { return Task::none() };
+                let Some((chat, text)) = extensions
+                    .dialogs
+                    .front()
+                    .filter(|dialog| dialog.sent != Some(true))
+                    .and_then(|dialog| Some((dialog.chat.clone()?, dialog.send.clone())))
+                else {
+                    return Task::none();
+                };
                 let sent = self.say(&chat, &text);
                 if let Some(dialog) = self.extensions.dialogs.front_mut() {
                     dialog.sent = Some(sent);
@@ -781,7 +844,9 @@ mod tests {
         while !is_done(extensions) {
             assert!(since.elapsed() < Duration::from_secs(10), "nothing happened: {:?}", extensions.problems);
             match receiver.try_recv() {
-                Ok(Event { id, start, what: What::Call { call, method, params } }) => drop(extensions.call(Call { id, start, call }, &method, &params)),
+                Ok(Event { id, start, what: What::Call { call, method, params } }) => {
+                    drop(extensions.call(Call { id, start, call }, &method, &params))
+                }
                 Ok(Event { id, what: What::Failed(error), .. }) => drop(extensions.problems.insert(id, error)),
                 Err(_) => std::thread::sleep(Duration::from_millis(5)),
             }
@@ -812,7 +877,12 @@ mod tests {
     #[test]
     fn the_example_store_offers_working_dice() {
         let store = Path::new(env!("CARGO_MANIFEST_DIR")).join("../extensions/examples/store");
-        let found = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap().block_on(store::browse(store.display().to_string(), None)).unwrap();
+        let found = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap()
+            .block_on(store::browse(store.display().to_string(), None))
+            .unwrap();
         let dice = found.iter().find(|found| found.manifest.id == "kostka").unwrap();
         let (mut extensions, mut receiver, dir) = started("dice", &dice.source);
         serve(&mut extensions, &mut receiver, |extensions| extensions.commands().next().is_some());
@@ -835,7 +905,10 @@ mod tests {
         }
         let title = roll("2k6+3", &mut extensions);
         let (sum, parts) = title["🎲 2k6+3: ".len()..].split_once(" (").unwrap();
-        assert_eq!(sum.parse::<u32>().unwrap(), parts.trim_end_matches(')').split(" + ").map(|part| part.parse::<u32>().unwrap()).sum::<u32>());
+        assert_eq!(
+            sum.parse::<u32>().unwrap(),
+            parts.trim_end_matches(')').split(" + ").map(|part| part.parse::<u32>().unwrap()).sum::<u32>()
+        );
         for bad in ["abc", "0k6", "21k6", "1", "1k1001"] {
             assert_eq!(roll(bad, &mut extensions), "Nie rozumiem tego rzutu", "{bad}");
         }
@@ -889,9 +962,12 @@ mod tests {
 
     #[test]
     fn bad_manifests_are_refused() {
-        let with = |more: &str| read_manifest(&format!(r#"/* luna-extension {{"id":"demo-ext","name":"n","version":"1","api":1{more}}} */"#));
+        let with =
+            |more: &str| read_manifest(&format!(r#"/* luna-extension {{"id":"demo-ext","name":"n","version":"1","api":1{more}}} */"#));
         assert!(with("").is_ok() && with(r#","permissions":{"network":["a.b","a.b:8443"]}"#).is_ok());
-        assert!(with(r#","permissions":{"network":["https://x/y"]}"#).is_err() && with(r#","settings":[{"key":"a b","type":"text"}]"#).is_err());
+        assert!(
+            with(r#","permissions":{"network":["https://x/y"]}"#).is_err() && with(r#","settings":[{"key":"a b","type":"text"}]"#).is_err()
+        );
         assert!(read_manifest("alert(1)").is_err());
         for bad in [r#""id":"../x","api":1"#, r#""id":"-x","api":1"#, r#""id":"ok","api":2"#] {
             assert!(read_manifest(&format!(r#"/* luna-extension {{{bad},"name":"n","version":"1"}} */"#)).is_err(), "{bad}");

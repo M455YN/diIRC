@@ -32,7 +32,14 @@ fn compose(action: Compose) -> Message {
 
 impl App {
     /// `is_focused` tells whether this is the open conversation, and `width` how much place there is.
-    pub(super) fn message_field<'a>(&'a self, session: &'a Session, key: &'a str, buffer: &'a Buffer, is_focused: bool, width: f32) -> Element<'a, Message> {
+    pub(super) fn message_field<'a>(
+        &'a self,
+        session: &'a Session,
+        key: &'a str,
+        buffer: &'a Buffer,
+        is_focused: bool,
+        width: f32,
+    ) -> Element<'a, Message> {
         let composer = self.composer_of(session, key, is_focused);
         let draft = composer.text();
         let hint = if session.sender.is_none() {
@@ -69,11 +76,14 @@ impl App {
         } else {
             row![editor, toolbar].align_y(iced::Bottom).into()
         };
-        let field = container(field)
-            .style(|_| container::background(colors().card).border(border::rounded(4).width(1).color(colors().line)));
+        let field =
+            container(field).style(|_| container::background(colors().card).border(border::rounded(4).width(1).color(colors().line)));
 
         let mut content = column![].spacing(8);
-        content = content.extend(suggestions(composer).or_else(|| self.client.command_hints.then(|| command_hints(&draft, session, self.extensions.commands())).flatten()));
+        content = content.extend(
+            suggestions(composer)
+                .or_else(|| self.client.command_hints.then(|| command_hints(&draft, session, self.extensions.commands())).flatten()),
+        );
         if self.client.markdown && self.client.draft_preview && !draft.starts_with('/') && is_formatted(&draft) {
             content = content.push(self.draft_preview(&draft));
         }
@@ -87,8 +97,15 @@ impl App {
             content = content.push(text(error).size(12).color(ROSE).wrapping(WRAP));
         }
         // Always there, so the chat does not jump.
-        let typing = container(text(typing(&buffer.typing().collect::<Vec<_>>(), polish())).size(12).font(ITALIC).color(colors().muted).wrapping(text::Wrapping::None));
-        column![container(content).padding(padding::all(16).top(8).bottom(4)), typing.padding(padding::left(20)).height(20).clip(true)].into()
+        let typing = container(
+            text(typing(&buffer.typing().collect::<Vec<_>>(), polish()))
+                .size(12)
+                .font(ITALIC)
+                .color(colors().muted)
+                .wrapping(text::Wrapping::None),
+        );
+        column![container(content).padding(padding::all(16).top(8).bottom(4)), typing.padding(padding::left(20)).height(20).clip(true)]
+            .into()
     }
 
     /// The message field of a conversation on screen.
@@ -185,7 +202,9 @@ fn key_binding(press: KeyPress, suggested: Option<&'static str>, recalls: [bool;
     let custom = |action| Some(Binding::Custom(compose(action)));
     let modifiers = press.modifiers;
     // They move between the tiles.
-    if modifiers == iced::keyboard::Modifiers::ALT && matches!(press.key, Key::Named(Named::ArrowUp | Named::ArrowDown | Named::ArrowLeft | Named::ArrowRight)) {
+    if modifiers == iced::keyboard::Modifiers::ALT
+        && matches!(press.key, Key::Named(Named::ArrowUp | Named::ArrowDown | Named::ArrowLeft | Named::ArrowRight))
+    {
         return None;
     }
     // The right Alt, which types Polish letters, also counts as Ctrl.
@@ -262,7 +281,8 @@ fn attachment(index: usize, file: &Attachment) -> Element<'_, Message> {
     } else {
         text(t("Ready", "Gotowe")).color(colors().online)
     };
-    let name = container(text(&file.name).size(12).font(MEDIUM).color(colors().strong).wrapping(text::Wrapping::None)).max_width(150).clip(true);
+    let name =
+        container(text(&file.name).size(12).font(MEDIUM).color(colors().strong).wrapping(text::Wrapping::None)).max_width(150).clip(true);
     let card = container(row![image, column![name, state.size(11)].spacing(4)].spacing(10).align_y(Center))
         .padding(padding::all(8).right(20))
         .style(|_| container::background(colors().card).border(border::rounded(8).width(1).color(colors().line)));
@@ -283,20 +303,27 @@ impl Composer {
 }
 
 fn formats<'a>(headings: bool) -> Element<'a, Message> {
-    let menu = |rows| container(rows).padding(4).style(|_| container::background(colors().menu).border(border::rounded(8).width(1).color(colors().line)));
+    let menu = |rows| {
+        container(rows).padding(4).style(|_| container::background(colors().menu).border(border::rounded(8).width(1).color(colors().line)))
+    };
     let show = |headings| compose(Compose::Popup(Some(Popup::Formats(headings))));
     let entry = |image, label, format| {
         let content = row![icon(image, 16.0, colors().link), text(label).font(MEDIUM).color(colors().title)].spacing(8).align_y(Center);
         let entry = button(content).width(Fill).padding([6, 8]).style(flat(None, 6.0)).on_press(compose(Compose::Format(format)));
         // Moving to another entry closes the headings.
-        if headings { mouse_area(entry).on_enter(show(false)).into() } else { Element::from(entry) }
+        if headings {
+            mouse_area(entry).on_enter(show(false)).into()
+        } else {
+            Element::from(entry)
+        }
     };
     let heading = row![
         icon(HEADING, 16.0, colors().link),
         text(t("Heading", "Nagłówek")).font(MEDIUM).color(colors().title).width(Fill),
         icon(CHEVRON_RIGHT, 16.0, colors().title),
     ];
-    let heading = button(heading.spacing(8).align_y(Center)).width(Fill).padding([6, 8]).style(flat(headings.then_some(colors().line), 6.0));
+    let heading =
+        button(heading.spacing(8).align_y(Center)).width(Fill).padding([6, 8]).style(flat(headings.then_some(colors().line), 6.0));
     let entries = column![
         entry(CODE, t("Code block", "Blok kodu"), Format::CodeBlock),
         entry(CODE_BLOCK, t("Inline code", "Kod w linii"), Format::Wrap("`")),
@@ -309,7 +336,12 @@ fn formats<'a>(headings: bool) -> Element<'a, Message> {
     let levels = levels.into_iter().enumerate().map(|(index, label)| {
         let marks = text("#".repeat(index + 1)).size(12).font(Font::MONOSPACE).color(colors().muted).width(28);
         let content = row![marks, text(label).font(MEDIUM).color(colors().title)].spacing(8).align_y(Center);
-        button(content).width(Fill).padding([6, 8]).style(flat(None, 6.0)).on_press(compose(Compose::Format(Format::Heading(index + 1)))).into()
+        button(content)
+            .width(Fill)
+            .padding([6, 8])
+            .style(flat(None, 6.0))
+            .on_press(compose(Compose::Format(Format::Heading(index + 1))))
+            .into()
     });
     // The space keeps the menu in its place.
     let side = if headings { Element::from(menu(column(levels)).width(150)) } else { space().width(150).height(1).into() };
@@ -321,7 +353,8 @@ fn emoji_picker(query: &str, open: usize) -> Element<'_, Message> {
     let search = field(t("Search", "Szukaj"), query).id(SEARCH_ID).on_input(move |query| show(query, open));
     let tabs = emoji::GROUPS.iter().enumerate().map(|(index, group)| {
         let background = (query.is_empty() && index == open).then(|| INDIGO.scale_alpha(0.2));
-        let tab = button(text(group.emoji[0].text).size(18)).padding([4, 8]).style(flat(background, 6.0)).on_press(show(String::new(), index));
+        let tab =
+            button(text(group.emoji[0].text).size(18)).padding([4, 8]).style(flat(background, 6.0)).on_press(show(String::new(), index));
         tooltip(tab, tip_box(group_name(group.id)), tooltip::Position::Top).into()
     });
     let shown: Vec<_> = if query.trim().is_empty() { emoji::GROUPS[open].emoji.iter().collect() } else { emoji::search(query, MAX_FOUND) };
@@ -339,7 +372,11 @@ fn emoji_picker(query: &str, open: usize) -> Element<'_, Message> {
     };
     let title = if query.trim().is_empty() { group_name(emoji::GROUPS[open].id) } else { t("Search results", "Wyniki wyszukiwania") };
     let content = column![search, row(tabs), caption(title.to_string()), scroll(content).height(260)].spacing(8);
-    container(content).padding(10).width(350).style(|_| container::background(colors().menu).border(border::rounded(8).width(1).color(colors().line))).into()
+    container(content)
+        .padding(10)
+        .width(350)
+        .style(|_| container::background(colors().menu).border(border::rounded(8).width(1).color(colors().line)))
+        .into()
 }
 
 fn group_name(id: &str) -> &'static str {

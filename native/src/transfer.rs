@@ -17,7 +17,8 @@ const FORMAT: &str = "luna-irc-export";
 /// The names the Tauri client has for our values.
 type Table<T> = &'static [(&'static str, T)];
 
-const MOTD: Table<Motd> = &[("on_change", Motd::Changed), ("always", Motd::Always), ("never", Motd::Never), ("never_globally", Motd::Never)];
+const MOTD: Table<Motd> =
+    &[("on_change", Motd::Changed), ("always", Motd::Always), ("never", Motd::Never), ("never_globally", Motd::Never)];
 const NAMES: Table<Names> = &[("nickname", Names::Nick), ("realname", Names::RealName), ("username", Names::Username)];
 const REPLIES: Table<Mode> = &[("auto", Mode::Auto), ("modern", Mode::Tag), ("legacy", Mode::Quote), ("hybrid", Mode::Both)];
 const FOLDS: Table<bool> = &[("collapsed", true), ("expanded", false)];
@@ -25,7 +26,8 @@ const COLORS: Table<Colors> = &[("system", Colors::System), ("light", Colors::Li
 const LANGUAGES: Table<Language> = &[("system", Language::System), ("en", Language::English), ("pl", Language::Polish)];
 const STATUS: Table<Status> = &[("always", Status::Always), ("on_error", Status::Problems), ("disabled", Status::Never)];
 const UPDATES: Table<Updates> = &[("auto", Updates::Install), ("ask", Updates::Ask), ("disabled", Updates::Off)];
-const SOURCES: Table<Channel> = &[("official", Channel::Official), ("skipahead", Channel::Skipahead), ("custom", Channel::Custom), ("default", Channel::Skipahead)];
+const SOURCES: Table<Channel> =
+    &[("official", Channel::Official), ("skipahead", Channel::Skipahead), ("custom", Channel::Custom), ("default", Channel::Skipahead)];
 const HOSTS: Table<Host> = &[("disabled", Host::Disabled), ("litterbox", Host::Litterbox), ("pomf", Host::Pomf)];
 const HOURS: Table<u8> = &[("1h", 1), ("12h", 12), ("24h", 24), ("72h", 72)];
 const COMPLETIONS: Table<Completion> = &[
@@ -263,7 +265,8 @@ pub struct Import {
 impl Import {
     pub fn read(text: &str) -> Result<Self, String> {
         // Some editors put a mark at the start.
-        let file: Value = serde_json::from_str(text.trim_start_matches('\u{feff}')).map_err(|_| t("The file is not valid JSON.", "Ten plik nie jest prawidłowym plikiem JSON."))?;
+        let file: Value = serde_json::from_str(text.trim_start_matches('\u{feff}'))
+            .map_err(|_| t("The file is not valid JSON.", "Ten plik nie jest prawidłowym plikiem JSON."))?;
         if file["format"] != FORMAT {
             return Err(t("This is not a Luna IRC export file.", "To nie jest plik eksportu z Luna IRC.").into());
         }
@@ -336,13 +339,17 @@ impl Import {
         set(&mut client.uploads.pomf, text(&uploads["pomfUrl"]));
         if let Some(list) = file["urlAuthRules"].as_array() {
             let part = |rule: &Value, key: &str| text(&rule[key]).unwrap_or_default();
-            client.headers = list.iter().map(|rule| Header { url: part(rule, "urlPrefix"), name: part(rule, "headerName"), value: part(rule, "headerValue") }).collect();
+            client.headers = list
+                .iter()
+                .map(|rule| Header { url: part(rule, "urlPrefix"), name: part(rule, "headerName"), value: part(rule, "headerValue") })
+                .collect();
         }
         if let Some(list) = file["trustedLinkHosts"].as_array() {
             trusted.extend(list.iter().filter_map(text));
         }
 
-        let extra = |key: &str| serde_json::from_str::<Value>(self.file["extraStorage"][key].as_str().unwrap_or_default()).unwrap_or_default();
+        let extra =
+            |key: &str| serde_json::from_str::<Value>(self.file["extraStorage"][key].as_str().unwrap_or_default()).unwrap_or_default();
         set(&mut client.language, find(LANGUAGES, &extra("app-language")["state"]["language"]));
         set(&mut client.compact, extra("diirc-appearance-style")["state"]["layout"].as_str().map(|layout| layout == "irc"));
         set(&mut client.colors, find(COLORS, &self.file["extraStorage"]["theme"]));
@@ -383,7 +390,13 @@ impl Import {
 
     /// All of them with their ids, for a file from the Tauri client on this computer.
     pub fn all_servers(&self) -> Vec<(Server, Rules)> {
-        self.file["servers"].as_array().into_iter().flatten().filter_map(|file| self.server(file)).filter(|(server, _)| is_id(&server.id)).collect()
+        self.file["servers"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|file| self.server(file))
+            .filter(|(server, _)| is_id(&server.id))
+            .collect()
     }
 
     pub fn has_picture(&self, server: &str) -> bool {
@@ -399,7 +412,12 @@ impl Import {
         let mut startup: Vec<String> = file["onConnectCommands"].as_array().into_iter().flatten().filter_map(text).collect();
         let mut channels = Vec::new();
         for channel in file["channels"].as_array().into_iter().flatten() {
-            let Some(name) = text(&channel["name"]).map(|name| name.trim().to_string()).filter(|name| !name.is_empty() && !name.contains([' ', ',', '\r', '\n'])) else { continue };
+            let Some(name) = text(&channel["name"])
+                .map(|name| name.trim().to_string())
+                .filter(|name| !name.is_empty() && !name.contains([' ', ',', '\r', '\n']))
+            else {
+                continue;
+            };
             let name = if crate::model::is_channel(&name) { name } else { format!("#{name}") };
             // Luna has no field for the keys of channels, but a command does the same.
             match text(&channel["key"]).filter(|key| !key.is_empty()) {
@@ -409,7 +427,8 @@ impl Import {
         }
         let id = text(&file["id"]).unwrap_or_default();
         let maps = &self.file["serverMaps"];
-        let logo = text(&file["imageUrl"]).and_then(|image| media::logo_from(&BASE64.decode(image.strip_prefix("data:image/")?.split_once(";base64,")?.1).ok()?));
+        let logo = text(&file["imageUrl"])
+            .and_then(|image| media::logo_from(&BASE64.decode(image.strip_prefix("data:image/")?.split_once(";base64,")?.1).ok()?));
         let commands = &file["customCommands"];
         let rules = read_rules(&file["notificationSettings"]);
         let name = text(&file["name"]).unwrap_or_default();
@@ -507,11 +526,13 @@ mod tests {
         let trusted = BTreeSet::from(["a.pl".to_string()]);
         let export = |passwords| {
             let channels = vec![&server.channels[1]];
-            Import::read(&Export { settings: Some((&client, rules, &trusted)), servers: vec![(&server, own, channels)], passwords }.write()).unwrap()
+            Import::read(&Export { settings: Some((&client, rules, &trusted)), servers: vec![(&server, own, channels)], passwords }.write())
+                .unwrap()
         };
 
         let file = export(true);
-        let (mut new, mut new_rules, mut sites) = (Client { ignored: vec!["x".into()], ..Client::default() }, Rules::default(), BTreeSet::new());
+        let (mut new, mut new_rules, mut sites) =
+            (Client { ignored: vec!["x".into()], ..Client::default() }, Rules::default(), BTreeSet::new());
         assert!(file.apply(&mut new, &mut new_rules, &mut sites));
         assert_eq!((&new, new_rules, &sites), (&Client { ignored: vec!["x".into()], ..client.clone() }, rules, &trusted));
         let (servers, skipped) = file.servers(&[]);
@@ -541,7 +562,8 @@ mod tests {
         let file = Import::read(file).unwrap();
         let mut client = Client::default();
         file.apply(&mut client, &mut Rules::default(), &mut BTreeSet::new());
-        let expected = Client { dates: Dates::Iso, emoji_size: 64, language: Language::English, colors: Colors::Light, ..Client::default() };
+        let expected =
+            Client { dates: Dates::Iso, emoji_size: 64, language: Language::English, colors: Colors::Light, ..Client::default() };
         assert_eq!(client, expected);
         let (servers, skipped) = file.servers(&[]);
         assert_eq!((servers.len(), skipped), (2, 1));

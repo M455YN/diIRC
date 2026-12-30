@@ -22,10 +22,9 @@ fn notes(tone: Tone) -> Vec<Note> {
         Tone::Ping => vec![sine(1046.5, 0.15, 0.0, 0.25)],
         Tone::Bell => vec![sine(587.33, 0.12, 0.0, 0.6), sine(880.0, 0.12, 0.0, 0.6)],
         Tone::Pop => vec![Note { to: 800.0, ..sine(400.0, 0.2, 0.0, 0.1) }],
-        Tone::Marimba => vec![
-            Note { triangle: true, ..sine(523.25, 0.16, 0.0, 0.3) },
-            Note { triangle: true, ..sine(783.99, 0.13, 0.12, 0.4) },
-        ],
+        Tone::Marimba => {
+            vec![Note { triangle: true, ..sine(523.25, 0.16, 0.0, 0.3) }, Note { triangle: true, ..sine(783.99, 0.13, 0.12, 0.4) }]
+        }
         Tone::Glass => vec![sine(1318.51, 0.1, 0.0, 0.5), sine(1975.53, 0.05, 0.05, 0.4)],
     }
 }

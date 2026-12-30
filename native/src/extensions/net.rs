@@ -75,7 +75,11 @@ fn check(url: &str, allowed: &[String]) -> Result<Url, String> {
     let host = url.host_str().ok_or("Missing host")?.to_lowercase();
     let full = format!("{host}:{}", url.port_or_known_default().unwrap_or(0));
     let is_allowed = allowed.iter().any(|entry| entry.eq_ignore_ascii_case(&host) || entry.eq_ignore_ascii_case(&full));
-    if is_allowed { Ok(url) } else { Err(format!("The extension has no permission to reach {host}")) }
+    if is_allowed {
+        Ok(url)
+    } else {
+        Err(format!("The extension has no permission to reach {host}"))
+    }
 }
 
 /// One request. Redirects are not followed. `pin` is the only certificate to accept, when there is one.
@@ -130,7 +134,12 @@ pub async fn request(request: Request, allowed: Vec<String>, pin: Option<String>
 async fn certificate(mut url: Url) -> Result<String, String> {
     url.set_path("/");
     url.set_query(None);
-    let client = Client::builder().user_agent(AGENT).timeout(Duration::from_secs(15)).redirect(Policy::none()).danger_accept_invalid_certs(true).tls_info(true);
+    let client = Client::builder()
+        .user_agent(AGENT)
+        .timeout(Duration::from_secs(15))
+        .redirect(Policy::none())
+        .danger_accept_invalid_certs(true)
+        .tls_info(true);
     let response = client.build().map_err(|error| error.to_string())?.head(url).send().await.map_err(|error| chain(&error))?;
     let info = response.extensions().get::<TlsInfo>().and_then(TlsInfo::peer_certificate);
     Ok(Sha256::digest(info.ok_or("The server did not present a certificate")?).iter().map(|byte| format!("{byte:02x}")).collect())
@@ -149,7 +158,14 @@ struct Only {
 }
 
 impl ServerCertVerifier for Only {
-    fn verify_server_cert(&self, own: &CertificateDer<'_>, _: &[CertificateDer<'_>], _: &ServerName<'_>, _: &[u8], _: UnixTime) -> Result<ServerCertVerified, rustls::Error> {
+    fn verify_server_cert(
+        &self,
+        own: &CertificateDer<'_>,
+        _: &[CertificateDer<'_>],
+        _: &ServerName<'_>,
+        _: &[u8],
+        _: UnixTime,
+    ) -> Result<ServerCertVerified, rustls::Error> {
         if Sha256::digest(own.as_ref()).as_slice() == self.pin.as_slice() {
             Ok(ServerCertVerified::assertion())
         } else {
@@ -157,11 +173,21 @@ impl ServerCertVerifier for Only {
         }
     }
 
-    fn verify_tls12_signature(&self, message: &[u8], cert: &CertificateDer<'_>, dss: &DigitallySignedStruct) -> Result<HandshakeSignatureValid, rustls::Error> {
+    fn verify_tls12_signature(
+        &self,
+        message: &[u8],
+        cert: &CertificateDer<'_>,
+        dss: &DigitallySignedStruct,
+    ) -> Result<HandshakeSignatureValid, rustls::Error> {
         rustls::crypto::verify_tls12_signature(message, cert, dss, &self.algorithms)
     }
 
-    fn verify_tls13_signature(&self, message: &[u8], cert: &CertificateDer<'_>, dss: &DigitallySignedStruct) -> Result<HandshakeSignatureValid, rustls::Error> {
+    fn verify_tls13_signature(
+        &self,
+        message: &[u8],
+        cert: &CertificateDer<'_>,
+        dss: &DigitallySignedStruct,
+    ) -> Result<HandshakeSignatureValid, rustls::Error> {
         rustls::crypto::verify_tls13_signature(message, cert, dss, &self.algorithms)
     }
 
@@ -177,7 +203,8 @@ fn only(pin: &str) -> Result<rustls::ClientConfig, String> {
     let pin = bytes.filter(|bytes| bytes.len() == 32).ok_or("The certificate must be 64 hex characters (SHA-256)")?;
     let provider = Arc::new(rustls::crypto::ring::default_provider());
     let verifier = Arc::new(Only { pin, algorithms: provider.signature_verification_algorithms });
-    let config = rustls::ClientConfig::builder_with_provider(provider).with_safe_default_protocol_versions().map_err(|error| error.to_string())?;
+    let config =
+        rustls::ClientConfig::builder_with_provider(provider).with_safe_default_protocol_versions().map_err(|error| error.to_string())?;
     let mut config = config.dangerous().with_custom_certificate_verifier(verifier).with_no_client_auth();
     config.alpn_protocols = vec![b"http/1.1".to_vec()];
     Ok(config)

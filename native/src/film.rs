@@ -100,7 +100,11 @@ impl Film {
 
     /// Goes on to the next frame when it is time. Returns when to come again.
     pub fn advance(&self, now: Instant) -> Option<Instant> {
-        if PLAYS.load(Ordering::Relaxed) { self.go_on(now) } else { None }
+        if PLAYS.load(Ordering::Relaxed) {
+            self.go_on(now)
+        } else {
+            None
+        }
     }
 
     fn go_on(&self, now: Instant) -> Option<Instant> {

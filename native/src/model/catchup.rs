@@ -203,7 +203,9 @@ impl Model {
             self.release();
             return Some(message);
         }
-        let (Command::PRIVMSG(target, _), Some(Prefix::Nickname(from, ..))) = (&message.command, &message.prefix) else { return Some(message) };
+        let (Command::PRIVMSG(target, _), Some(Prefix::Nickname(from, ..))) = (&message.command, &message.prefix) else {
+            return Some(message);
+        };
         let is_old = message.tags.iter().flatten().any(|tag| tag.0 == "batch");
         if is_old || from.eq_ignore_ascii_case(&self.nick) {
             return Some(message);

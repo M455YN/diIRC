@@ -99,7 +99,11 @@ impl Default for Server {
 
 impl Server {
     pub fn title(&self) -> &str {
-        if self.name.is_empty() { &self.host } else { &self.name }
+        if self.name.is_empty() {
+            &self.host
+        } else {
+            &self.name
+        }
     }
 
     /// The password of a channel. It is kept as the command that joins with it, which the Tauri client understands too.
@@ -330,7 +334,11 @@ pub struct Client {
 impl Client {
     /// The words to mark, when that is turned on.
     pub fn marked_words(&self) -> &[String] {
-        if self.highlight { &self.words } else { &[] }
+        if self.highlight {
+            &self.words
+        } else {
+            &[]
+        }
     }
 }
 
@@ -424,10 +432,7 @@ pub fn save_client(dir: &Path, client: &Client) -> io::Result<()> {
 
 /// Parent of all data folders. `LUNA_NATIVE_DATA` replaces it in tests, away from the real data.
 pub fn data_root() -> PathBuf {
-    std::env::var_os("LUNA_NATIVE_DATA")
-        .map(PathBuf::from)
-        .or_else(dirs::data_dir)
-        .unwrap_or_default()
+    std::env::var_os("LUNA_NATIVE_DATA").map(PathBuf::from).or_else(dirs::data_dir).unwrap_or_default()
 }
 
 pub fn new_id() -> String {

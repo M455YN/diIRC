@@ -9,7 +9,11 @@ use iced::{Element, Event, Length, Point, Rectangle, Renderer, Size, Theme, Vect
 const START: f32 = 8.0;
 
 /// `on_drag` tells where the pointer is in the window, and `on_drop` that the button was let go there.
-pub fn draggable<'a, Message: 'a>(content: impl Into<Element<'a, Message>>, on_drag: impl Fn(Point) -> Message + 'a, on_drop: Message) -> Element<'a, Message>
+pub fn draggable<'a, Message: 'a>(
+    content: impl Into<Element<'a, Message>>,
+    on_drag: impl Fn(Point) -> Message + 'a,
+    on_drop: Message,
+) -> Element<'a, Message>
 where
     Message: Clone,
 {
@@ -46,7 +50,9 @@ impl<Message: Clone> Widget<Message, Theme, Renderer> for Draggable<'_, Message>
         let state = tree.state.downcast_mut::<State>();
         let mut inner = cursor;
         match event {
-            Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)) if cursor.is_over(layout.bounds()) => *state = State::Pressed(None),
+            Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)) if cursor.is_over(layout.bounds()) => {
+                *state = State::Pressed(None)
+            }
             Event::Mouse(mouse::Event::CursorMoved { position }) => match state {
                 State::Idle => {}
                 State::Pressed(None) => *state = State::Pressed(Some(*position)),
@@ -70,7 +76,14 @@ impl<Message: Clone> Widget<Message, Theme, Renderer> for Draggable<'_, Message>
         self.content.as_widget_mut().update(&mut tree.children[0], event, layout, inner, renderer, clipboard, shell, viewport);
     }
 
-    fn mouse_interaction(&self, tree: &Tree, layout: Layout<'_>, cursor: mouse::Cursor, viewport: &Rectangle, renderer: &Renderer) -> mouse::Interaction {
+    fn mouse_interaction(
+        &self,
+        tree: &Tree,
+        layout: Layout<'_>,
+        cursor: mouse::Cursor,
+        viewport: &Rectangle,
+        renderer: &Renderer,
+    ) -> mouse::Interaction {
         self.content.as_widget().mouse_interaction(&tree.children[0], layout, cursor, viewport, renderer)
     }
 
@@ -107,7 +120,16 @@ impl<Message: Clone> Widget<Message, Theme, Renderer> for Draggable<'_, Message>
         self.content.as_widget_mut().operate(&mut tree.children[0], layout, renderer, operation);
     }
 
-    fn draw(&self, tree: &Tree, renderer: &mut Renderer, theme: &Theme, style: &renderer::Style, layout: Layout<'_>, cursor: mouse::Cursor, viewport: &Rectangle) {
+    fn draw(
+        &self,
+        tree: &Tree,
+        renderer: &mut Renderer,
+        theme: &Theme,
+        style: &renderer::Style,
+        layout: Layout<'_>,
+        cursor: mouse::Cursor,
+        viewport: &Rectangle,
+    ) {
         self.content.as_widget().draw(&tree.children[0], renderer, theme, style, layout, cursor, viewport);
     }
 

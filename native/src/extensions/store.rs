@@ -28,9 +28,13 @@ pub async fn browse(place: String, pin: Option<String>) -> Result<Vec<Found>, Pr
         download(&place, pin).await?
     } else {
         // A server that is turned off can take a while to fail.
-        tokio::task::spawn_blocking(move || read(Path::new(&place))).await.map_err(|error| error.to_string())?.map_err(|error| error.to_string())?
+        tokio::task::spawn_blocking(move || read(Path::new(&place)))
+            .await
+            .map_err(|error| error.to_string())?
+            .map_err(|error| error.to_string())?
     };
-    let mut found: Vec<Found> = sources.into_iter().filter_map(|source| Some(Found { manifest: read_manifest(&source).ok()?, source })).collect();
+    let mut found: Vec<Found> =
+        sources.into_iter().filter_map(|source| Some(Found { manifest: read_manifest(&source).ok()?, source })).collect();
     found.sort_by(|a, b| a.manifest.id.cmp(&b.manifest.id).then_with(|| version(&b.manifest).cmp(&version(&a.manifest))));
     found.dedup_by(|a, b| a.manifest.id == b.manifest.id);
     found.sort_by_key(|found| found.manifest.name.to_lowercase());
@@ -69,7 +73,12 @@ async fn download(place: &str, pin: Option<String>) -> Result<Vec<String>, Probl
     let is_here = matches!(base.host_str(), Some("localhost" | "127.0.0.1"));
     // Anyone on the way could put another program in the place of an extension.
     if base.scheme() != "https" && !(base.scheme() == "http" && is_here) {
-        return Err(t("The address must start with https://. Without a certificate use a shared folder, such as \\\\server\\luna.", "Adres musi zaczynać się od https://. Bez certyfikatu użyj folderu udostępnionego, np. \\\\serwer\\luna.").to_string().into());
+        return Err(t(
+            "The address must start with https://. Without a certificate use a shared folder, such as \\\\server\\luna.",
+            "Adres musi zaczynać się od https://. Bez certyfikatu użyj folderu udostępnionego, np. \\\\serwer\\luna.",
+        )
+        .to_string()
+        .into());
     }
     base.set_query(None);
     base.set_fragment(None);
@@ -130,13 +139,27 @@ mod tests {
     fn a_folder_offers_the_newest_version_of_each_extension() {
         let dir = std::env::temp_dir().join(format!("luna-store-{}", crate::servers::new_id()));
         std::fs::create_dir_all(&dir).unwrap();
-        let script = |id: &str, version: &str| format!("/* luna-extension {{\"id\":\"{id}\",\"name\":\"{id}\",\"version\":\"{version}\",\"api\":1}} */");
-        for (name, text) in [("a.js", script("one", "1.9.0")), ("b.js", script("one", "1.10.0")), ("c.js", script("two", "1.0.0")), ("d.js", "alert(1)".into()), ("e.txt", script("no", "1.0.0"))] {
+        let script = |id: &str, version: &str| {
+            format!("/* luna-extension {{\"id\":\"{id}\",\"name\":\"{id}\",\"version\":\"{version}\",\"api\":1}} */")
+        };
+        for (name, text) in [
+            ("a.js", script("one", "1.9.0")),
+            ("b.js", script("one", "1.10.0")),
+            ("c.js", script("two", "1.0.0")),
+            ("d.js", "alert(1)".into()),
+            ("e.txt", script("no", "1.0.0")),
+        ] {
             std::fs::write(dir.join(name), text).unwrap();
         }
         let found = run(browse(dir.display().to_string(), None)).unwrap();
-        assert_eq!(found.iter().map(|found| (found.manifest.id.as_str(), found.manifest.version.as_str())).collect::<Vec<_>>(), [("one", "1.10.0"), ("two", "1.0.0")]);
-        assert!(is_newer(&found[0].manifest, &Manifest { version: "1.9.0".into(), ..found[0].manifest.clone() }) && !is_newer(&found[0].manifest, &found[0].manifest));
+        assert_eq!(
+            found.iter().map(|found| (found.manifest.id.as_str(), found.manifest.version.as_str())).collect::<Vec<_>>(),
+            [("one", "1.10.0"), ("two", "1.0.0")]
+        );
+        assert!(
+            is_newer(&found[0].manifest, &Manifest { version: "1.9.0".into(), ..found[0].manifest.clone() })
+                && !is_newer(&found[0].manifest, &found[0].manifest)
+        );
         assert!(run(browse("http://srv/luna".into(), None)).is_err(), "not without encryption");
         std::fs::remove_dir_all(dir).unwrap();
         assert!(run(browse("C:/there/is/no/such/folder".into(), None)).is_err());

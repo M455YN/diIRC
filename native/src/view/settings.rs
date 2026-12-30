@@ -38,7 +38,8 @@ const EVENTS: Both = Both("Join, part, quit, nick and kick lines", "Wejścia, wy
 const FOLD_EVENTS: Both = Both("Fold series of events into one line", "Składaj serie zdarzeń w jedną linię");
 const WORDS: Both = Both("Highlight custom words", "Wyróżniaj własne słowa");
 const IGNORED: Both = Both("Ignored users", "Ignorowani użytkownicy");
-const SCROLL_TO_NEW: Both = Both("Scroll to new messages on return and when opening a chat", "Przewijaj do nowych wiadomości po powrocie i otwarciu czatu");
+const SCROLL_TO_NEW: Both =
+    Both("Scroll to new messages on return and when opening a chat", "Przewijaj do nowych wiadomości po powrocie i otwarciu czatu");
 const RULES: Both = Both("Global notification settings", "Globalne ustawienia powiadomień");
 const ASK: Both = Both("Ask before opening links", "Pytaj przed otwarciem linków");
 const PREVIEWS: Both = Both("Link previews (embeds)", "Podglądy linków (osadzenia)");
@@ -119,7 +120,13 @@ fn group<'a>(label: Both) -> Element<'a, Message> {
 }
 
 /// A setting that is on or off, with an icon.
-fn option<'a>(image: &'static [u8], label: Both, about: &'a str, value: bool, message: impl Fn(bool) -> Message + 'a) -> Element<'a, Message> {
+fn option<'a>(
+    image: &'static [u8],
+    label: Both,
+    about: &'a str,
+    value: bool,
+    message: impl Fn(bool) -> Message + 'a,
+) -> Element<'a, Message> {
     let texts = column![text(label.get()).font(SEMIBOLD).color(colors().strong).wrapping(WRAP), small(about)].spacing(2).width(Fill);
     setting(row![icon(image, 16.0, INDIGO), texts, toggle(value, message)].spacing(12).align_y(Center)).into()
 }
@@ -137,7 +144,13 @@ fn chosen(selected: bool) -> impl Fn(&Theme, motion::Status) -> motion::Style {
         let hovered = matches!(status, motion::Status::Hovered | motion::Status::Pressed);
         motion::Style {
             background: Some(if selected { INDIGO.scale_alpha(0.1) } else { colors().input }.into()),
-            border: border::rounded(8).width(1).color(if selected { INDIGO } else if hovered { colors().outline } else { colors().line }),
+            border: border::rounded(8).width(1).color(if selected {
+                INDIGO
+            } else if hovered {
+                colors().outline
+            } else {
+                colors().line
+            }),
             ..motion::Style::default()
         }
     }
@@ -173,7 +186,8 @@ impl Window {
             Tab::Writing => writing(client),
             Tab::Reading => self.reading(client),
             Tab::Notifications => {
-                let title = row![icon(BELL, 16.0, INDIGO), text(RULES.get()).font(SEMIBOLD).color(colors().strong)].spacing(8).align_y(Center);
+                let title =
+                    row![icon(BELL, 16.0, INDIGO), text(RULES.get()).font(SEMIBOLD).color(colors().strong)].spacing(8).align_y(Center);
                 let about = small(t(
                     "Configure default audio alerts, desktop popups, and taskbar indicators. You can override these per server or channel.",
                     "Skonfiguruj domyślne alerty dźwiękowe, okna na pulpicie i wskaźniki paska zadań. Możesz je nadpisać dla serwera lub kanału.",
@@ -187,7 +201,8 @@ impl Window {
             Some(error) => column![text(error).size(12).color(ROSE).wrapping(WRAP), content].spacing(12).into(),
             None => content,
         };
-        let about = t("Manage application preferences, notifications and links.", "Zarządzaj preferencjami aplikacji, powiadomieniami i linkami.");
+        let about =
+            t("Manage application preferences, notifications and links.", "Zarządzaj preferencjami aplikacji, powiadomieniami i linkami.");
         let tabs = TABS.iter().map(|(tab, label, image)| (label.get(), *image, *tab == self.tab && !searching, edit(Edit::Tab(*tab))));
         let top = top(t("Settings", "Ustawienia"), about, &self.query, |query| edit(Edit::Query(query)), true);
         column![top, bar(Fill, 1, colors().edge, border::radius(0)), tabbed(tabs, content)].into()
@@ -209,7 +224,10 @@ impl Window {
             };
             row![text(label.get()).color(colors().body).width(Fill), toggle(client.events[index], change)].align_y(Center).into()
         });
-        let about = small(t("Hidden lines stay in the log; this only changes what the chat shows.", "Ukryte linie zostają w logu; zmienia się tylko to, co pokazuje czat."));
+        let about = small(t(
+            "Hidden lines stay in the log; this only changes what the chat shows.",
+            "Ukryte linie zostają w logu; zmienia się tylko to, co pokazuje czat.",
+        ));
         let title = row![icon(LOG_OUT, 16.0, INDIGO), text(EVENTS.get()).font(SEMIBOLD).color(colors().strong)].spacing(8).align_y(Center);
         let events = setting(column![title, about, column(kinds).spacing(10)].spacing(10));
 
@@ -220,10 +238,14 @@ impl Window {
                 "Wiadomości zawierające Twoje własne słowa (poniżej), oprócz Twojego nicku, są wyróżniane i powiadamiają jak wzmianka.",
             )),
         ];
-        let switch = row![icon(HIGHLIGHTER, 16.0, INDIGO), texts.spacing(2).width(Fill), toggle(client.highlight, set!(client, highlight))].spacing(12).align_y(Center);
+        let switch = row![icon(HIGHLIGHTER, 16.0, INDIGO), texts.spacing(2).width(Fill), toggle(client.highlight, set!(client, highlight))]
+            .spacing(12)
+            .align_y(Center);
         let mut words = column![switch].spacing(10);
         if client.highlight {
-            words = words.push(lines(&self.words, t("deploy\nbuild failed", "wdrożenie\nbuild nie przeszedł"), |action| edit(Edit::Words(action))));
+            words = words.push(lines(&self.words, t("deploy\nbuild failed", "wdrożenie\nbuild nie przeszedł"), |action| {
+                edit(Edit::Words(action))
+            }));
         }
         let motd = [Motd::Changed, Motd::Always, Motd::Never].map(|motd| (motd, motd_label(motd).to_string()));
         column![
@@ -300,20 +322,32 @@ impl Window {
             (
                 Updates::Off,
                 t("Disable automatic updates", "Wyłącz automatyczne aktualizacje"),
-                t("Application will not check for updates automatically on startup.", "Aplikacja nie będzie sprawdzać aktualizacji automatycznie przy starcie."),
+                t(
+                    "Application will not check for updates automatically on startup.",
+                    "Aplikacja nie będzie sprawdzać aktualizacji automatycznie przy starcie.",
+                ),
             ),
         ];
         let modes = modes.map(|(mode, label, about)| {
             let selected = client.updates == mode;
             let dot = container(bar(8, 8, if selected { colors().accent } else { Color::TRANSPARENT }, border::radius(4))).center(18);
-            let dot = dot.style(move |_| container::Style::default().border(border::rounded(9).width(1).color(if selected { colors().accent } else { colors().outline })));
+            let dot = dot.style(move |_| {
+                container::Style::default().border(border::rounded(9).width(1).color(if selected {
+                    colors().accent
+                } else {
+                    colors().outline
+                }))
+            });
             let texts = column![text(label).font(SEMIBOLD).color(colors().title), small(about)].spacing(2).width(Fill);
             let updates = Message::Client(Client { updates: mode, ..client.clone() }.into());
             button(row![dot, texts].spacing(12).align_y(Center)).width(Fill).padding(12).style(chosen(selected)).on_press(updates).into()
         });
-        let version = container(text(format!("v{}", update::current())).size(12).font(Font::MONOSPACE).color(colors().link)).padding([3, 8]);
+        let version =
+            container(text(format!("v{}", update::current())).size(12).font(Font::MONOSPACE).color(colors().link)).padding([3, 8]);
         let version = version.style(|_| container::background(INDIGO.scale_alpha(0.12)).border(border::rounded(4)));
-        let title = row![icon(REFRESH, 16.0, INDIGO), text(UPDATES.get()).font(SEMIBOLD).color(colors().strong).width(Fill), version].spacing(8).align_y(Center);
+        let title = row![icon(REFRESH, 16.0, INDIGO), text(UPDATES.get()).font(SEMIBOLD).color(colors().strong).width(Fill), version]
+            .spacing(8)
+            .align_y(Center);
         let channels = vec![
             (Channel::Official, "Official".to_string()),
             (Channel::Skipahead, t("Skipahead (this build)", "Skipahead (ta wersja)").to_string()),
@@ -339,12 +373,18 @@ impl Window {
                 "Wczesne wersje z funkcjami, których nie ma jeszcze w oficjalnym wydaniu.",
             ))),
             Channel::Custom => channel
-                .push(field("https://example.com/latest.json", &client.custom_update_url).size(12).on_input(set!(client, custom_update_url)))
+                .push(
+                    field("https://example.com/latest.json", &client.custom_update_url).size(12).on_input(set!(client, custom_update_url)),
+                )
                 .push(small(t(
                     "The HTTPS address of an update manifest (JSON). The files of the native Luna have to be next to it.",
                     "Adres HTTPS manifestu aktualizacji (JSON). Pliki natywnej Luny muszą leżeć obok niego.",
                 )))
-                .push(field(t("Public key (optional)", "Klucz publiczny (opcjonalnie)"), &client.custom_update_key).size(12).on_input(set!(client, custom_update_key)))
+                .push(
+                    field(t("Public key (optional)", "Klucz publiczny (opcjonalnie)"), &client.custom_update_key)
+                        .size(12)
+                        .on_input(set!(client, custom_update_key)),
+                )
                 .push(small(t(
                     "The Minisign public key the releases are signed with. Leave empty to use the key of this build.",
                     "Klucz publiczny Minisign, którym podpisywane są wydania. Zostaw puste, aby użyć klucza tej wersji.",
@@ -367,14 +407,20 @@ impl Window {
             let page = format!("https://github.com/{page}");
             button(text(name).font(MEDIUM).color(colors().link)).padding([4, 8]).style(flat(None, 4.0)).on_press(Message::Link(page)).into()
         };
-        let authors = [author("Jakub Baka", "TheStami"), author("Bartosz Sebastian Kasprzycki", "Bar-Kas"), author("Mateusz Afelt", "M455YN")];
-        let source = row![icon(GITHUB, 16.0, colors().title), text(t("Source code on GitHub", "Kod źródłowy na GitHubie")).font(MEDIUM)].spacing(8).align_y(Center);
+        let authors =
+            [author("Jakub Baka", "TheStami"), author("Bartosz Sebastian Kasprzycki", "Bar-Kas"), author("Mateusz Afelt", "M455YN")];
+        let source = row![icon(GITHUB, 16.0, colors().title), text(t("Source code on GitHub", "Kod źródłowy na GitHubie")).font(MEDIUM)]
+            .spacing(8)
+            .align_y(Center);
         let about = column![
             text("Luna IRC").size(18).font(BOLD).color(colors().title),
             small(if polish() { "Wersja natywna, bez przeglądarki" } else { "Native version, without a browser" }),
             text(format!("{} {}", t("Version", "Wersja"), update::current())).size(12).color(colors().body),
             row![text(t("Authors", "Autorzy")).size(12).color(colors().muted)].extend(authors).spacing(4).align_y(Center).wrap(),
-            button(source).padding([8, 12]).style(filled(colors().line, colors().title)).on_press(Message::Link("https://github.com/M455YN/diIRC".into())),
+            button(source)
+                .padding([8, 12])
+                .style(filled(colors().line, colors().title))
+                .on_press(Message::Link("https://github.com/M455YN/diIRC".into())),
         ];
         let about = container(about.spacing(8).align_x(Center)).center_x(Fill);
 
@@ -412,16 +458,23 @@ impl Window {
     fn transfer<'a>(&'a self, app: &'a App) -> Element<'a, Message> {
         let Transfer { settings, servers, passwords, skipped, unfolded } = &self.transfer;
         let line = |label: &'a str, value, message: fn(bool) -> Edit| {
-            row![text(label).font(MEDIUM).color(colors().strong).width(Fill), toggle(value, move |value| edit(message(value)))].align_y(Center)
+            row![text(label).font(MEDIUM).color(colors().strong).width(Fill), toggle(value, move |value| edit(message(value)))]
+                .align_y(Center)
         };
         let check = |label: &'a str, id: &'a str, channel: Option<&'a String>| {
             let taken = !skipped.contains(&(id.to_string(), channel.cloned()));
-            checkbox(taken).label(label).size(16).text_size(13).text_wrapping(WRAP).on_toggle(move |_| edit(Edit::Skip(id.into(), channel.cloned())))
+            checkbox(taken)
+                .label(label)
+                .size(16)
+                .text_size(13)
+                .text_wrapping(WRAP)
+                .on_toggle(move |_| edit(Edit::Skip(id.into(), channel.cloned())))
         };
         let mut tree = column![].spacing(6);
         for server in app.sessions.iter().map(|session| &session.server) {
             let open = unfolded.contains(&server.id);
-            let arrow = button(icon(if open { CHEVRON_DOWN } else { CHEVRON_RIGHT }, 14.0, colors().muted)).padding(3).style(flat(None, 4.0));
+            let arrow =
+                button(icon(if open { CHEVRON_DOWN } else { CHEVRON_RIGHT }, 14.0, colors().muted)).padding(3).style(flat(None, 4.0));
             // Nothing to unfold without channels.
             let arrow = arrow.on_press_maybe((!server.channels.is_empty()).then(|| edit(Edit::Unfold(server.id.clone()))));
             tree = tree.push(row![arrow, check(server.title(), &server.id, None)].spacing(4).align_y(Center));
@@ -431,7 +484,11 @@ impl Window {
             }
         }
         let secrets = if *passwords {
-            text(t("The file will contain passwords in plain text. Keep it private.", "Plik będzie zawierał hasła jawnym tekstem. Nie udostępniaj go.")).color(colors().warning)
+            text(t(
+                "The file will contain passwords in plain text. Keep it private.",
+                "Plik będzie zawierał hasła jawnym tekstem. Nie udostępniaj go.",
+            ))
+            .color(colors().warning)
         } else {
             text(t(
                 "Server passwords, channel keys, header values and login lines (such as NickServ IDENTIFY) are left out.",
@@ -451,17 +508,24 @@ impl Window {
         if *servers && !app.sessions.is_empty() {
             content = content.push(container(tree).padding(padding::left(8)));
         }
-        content = content.push(line(t("Include passwords", "Dołącz hasła"), *passwords, Edit::WithPasswords)).push(secrets.size(12).wrapping(WRAP));
+        content = content
+            .push(line(t("Include passwords", "Dołącz hasła"), *passwords, Edit::WithPasswords))
+            .push(secrets.size(12).wrapping(WRAP));
         let labelled = |image, label| row![icon(image, 14.0, Color::WHITE), text(label).font(MEDIUM)].spacing(8).align_y(Center);
         let export = button(labelled(DOWNLOAD, t("Export", "Eksportuj"))).padding([9, 16]).style(filled(INDIGO, Color::WHITE));
         let import = row![icon(UPLOAD, 14.0, colors().title), text(t("Import", "Importuj")).font(MEDIUM)].spacing(8).align_y(Center);
         let import = button(import).padding([9, 16]).style(filled(colors().line, colors().title));
         let any = *settings || *servers;
-        content = content.push(row![export.on_press_maybe(any.then(|| edit(Edit::Export))), import.on_press_maybe(any.then(|| edit(Edit::Import)))].spacing(8));
+        content = content.push(
+            row![export.on_press_maybe(any.then(|| edit(Edit::Export))), import.on_press_maybe(any.then(|| edit(Edit::Import)))].spacing(8),
+        );
         if let Some((is_good, outcome)) = &self.outcome {
             content = content.push(text(outcome).size(12).color(if *is_good { colors().online } else { ROSE }).wrapping(WRAP));
         }
-        let reset = button(labelled(RESET, RESET_ALL.get())).padding([9, 16]).style(filled(color!(0xe11d48), Color::WHITE)).on_press(edit(Edit::Reset(true)));
+        let reset = button(labelled(RESET, RESET_ALL.get()))
+            .padding([9, 16])
+            .style(filled(color!(0xe11d48), Color::WHITE))
+            .on_press(edit(Edit::Reset(true)));
         let content = content.push(bar(Fill, 1, colors().edge, border::radius(0))).push(reset).push(small(t(
             "Removes everything stored by the app: settings, servers and channels. Chat logs on disk are not deleted.",
             "Usuwa wszystko, co zapisała aplikacja: ustawienia, serwery i kanały. Logi czatów na dysku nie są usuwane.",
@@ -471,14 +535,18 @@ impl Window {
 }
 
 fn look(client: &Client) -> Element<'_, Message> {
-    let color = |image, label, about, colors| tile(image, label, about, client.colors == colors, Message::Client(Client { colors, ..client.clone() }.into()));
+    let color = |image, label, about, colors| {
+        tile(image, label, about, client.colors == colors, Message::Client(Client { colors, ..client.clone() }.into()))
+    };
     let tiles = row![
         color(MONITOR, t("System", "Systemowy"), t("Follow the OS setting", "Zgodnie z ustawieniem systemu"), Colors::System),
         color(SUN, t("Light", "Jasny"), t("Bright surfaces", "Jasne powierzchnie"), Colors::Light),
         color(MOON, t("Dark", "Ciemny"), t("Default dark theme", "Domyślny ciemny motyw"), Colors::Dark),
         color(SPARKLES, "OLED", t("Pure black surfaces", "Czysta czerń"), Colors::Oled),
     ];
-    let layout = |image, label, about, compact| tile(image, label, about, client.compact == compact, Message::Client(Client { compact, ..client.clone() }.into()));
+    let layout = |image, label, about, compact| {
+        tile(image, label, about, client.compact == compact, Message::Client(Client { compact, ..client.clone() }.into()))
+    };
     let layouts = row![
         layout(
             MESSAGE,
@@ -494,7 +562,9 @@ fn look(client: &Client) -> Element<'_, Message> {
         ),
     ];
 
-    let window = |image, label, about, tiles| tile(image, label, about, client.tiles == tiles, Message::Client(Client { tiles, ..client.clone() }.into()));
+    let window = |image, label, about, tiles| {
+        tile(image, label, about, client.tiles == tiles, Message::Client(Client { tiles, ..client.clone() }.into()))
+    };
     let windows = row![
         window(
             MESSAGE,
@@ -505,7 +575,10 @@ fn look(client: &Client) -> Element<'_, Message> {
         window(
             TILES,
             t("Tiles", "Kafelki"),
-            t("Every opened conversation gets its own tile. Drag its title to move it.", "Każda otwarta rozmowa ma swój kafelek. Przeciągnij jego tytuł, żeby go przenieść."),
+            t(
+                "Every opened conversation gets its own tile. Drag its title to move it.",
+                "Każda otwarta rozmowa ma swój kafelek. Przeciągnij jego tytuł, żeby go przenieść."
+            ),
             true,
         ),
     ];
@@ -525,7 +598,8 @@ fn look(client: &Client) -> Element<'_, Message> {
         },
     });
     let label = if client.emoji_size == 0 { t("Off", "Wył.").to_string() } else { format!("{} px", client.emoji_size) };
-    let sample = container(text("😀").size(if client.emoji_size == 0 { 14.0 } else { f32::from(client.emoji_size) })).center_x(80).center_y(72);
+    let sample =
+        container(text("😀").size(if client.emoji_size == 0 { 14.0 } else { f32::from(client.emoji_size) })).center_x(80).center_y(72);
     let size = row![size, text(label).size(12).font(SEMIBOLD).color(colors().strong).width(44), sample].spacing(12).align_y(Center);
 
     let names = [
@@ -556,7 +630,8 @@ fn look(client: &Client) -> Element<'_, Message> {
     let now = dates::show(&chrono::Local::now().naive_local(), client.dates.pattern(&client.custom_date), polish());
     let dates = dates.push(text(format!("{} {now}", t("Preview:", "Podgląd:"))).size(12).color(colors().link).wrapping(WRAP));
 
-    let orders = [(false, t("By opening order", "Wg kolejności otwarcia").to_string()), (true, t("Alphabetical", "Alfabetycznie").to_string())];
+    let orders =
+        [(false, t("By opening order", "Wg kolejności otwarcia").to_string()), (true, t("Alphabetical", "Alfabetycznie").to_string())];
     let statuses = [
         (Status::Always, t("Always show", "Zawsze pokazuj").to_string()),
         (Status::Problems, t("Only on error", "Tylko przy błędzie").to_string()),
@@ -649,8 +724,13 @@ fn writing(client: &Client) -> Element<'_, Message> {
             "Renderuj **pogrubienie**, *kursywę*, __podkreślenie__, ~~przekreślenie~~, `kod`, ||spoiler||, listy, cytaty oraz linki.",
         )),
     ];
-    let markdown = row![icon(TYPE, 16.0, INDIGO), texts.spacing(2).width(Fill), toggle(client.markdown, set!(client, markdown))].spacing(12).align_y(Center);
-    let markdown = setting(column![markdown, small(t("Composer shortcuts:", "Skróty edytora:")), row(shortcuts).spacing(12).wrap().vertical_spacing(6)].spacing(10));
+    let markdown = row![icon(TYPE, 16.0, INDIGO), texts.spacing(2).width(Fill), toggle(client.markdown, set!(client, markdown))]
+        .spacing(12)
+        .align_y(Center);
+    let markdown = setting(
+        column![markdown, small(t("Composer shortcuts:", "Skróty edytora:")), row(shortcuts).spacing(12).wrap().vertical_spacing(6)]
+            .spacing(10),
+    );
 
     let replies = REPLY_MODES.map(|mode| (mode, replies_label(mode).to_string()));
     let forms = Completion::ALL.map(|form| {
@@ -675,11 +755,18 @@ fn writing(client: &Client) -> Element<'_, Message> {
     let completion = completion.push(text(example).size(12).color(colors().link).wrapping(WRAP));
 
     // Spaces cannot be part of a nick.
-    let nick = field("User", &client.nick).on_input(move |nick| Message::Client(Client { nick: nick.split_whitespace().collect(), ..client.clone() }.into()));
+    let nick = field("User", &client.nick)
+        .on_input(move |nick| Message::Client(Client { nick: nick.split_whitespace().collect(), ..client.clone() }.into()));
     let you = column![
         labelled(Both("Default nickname for new servers", "Domyślny nick dla nowych serwerów"), nick),
-        labelled(Both("Quit message (when you disconnect)", "Wiadomość wyjścia (przy rozłączeniu)"), field(crate::QUIT, &client.quit).on_input(set!(client, quit))),
-        labelled(Both("Default away reason (/away without text)", "Domyślny powód away (/away bez tekstu)"), field(crate::AWAY, &client.away).on_input(set!(client, away))),
+        labelled(
+            Both("Quit message (when you disconnect)", "Wiadomość wyjścia (przy rozłączeniu)"),
+            field(crate::QUIT, &client.quit).on_input(set!(client, quit))
+        ),
+        labelled(
+            Both("Default away reason (/away without text)", "Domyślny powód away (/away bez tekstu)"),
+            field(crate::AWAY, &client.away).on_input(set!(client, away))
+        ),
     ];
     let mut content = column![group(Both("Message box", "Pole wiadomości")), markdown].spacing(12);
     if client.markdown {
@@ -746,7 +833,8 @@ fn media<'a>(client: &'a Client, app: &'a App) -> Element<'a, Message> {
     if !app.trusted.is_empty() {
         let sites = app.trusted.iter().map(String::as_str).collect::<Vec<_>>().join(", ");
         let list = text(format!("{}: {sites}", t("Trusted sites", "Zaufane strony")));
-        let forget = button(text(t("Forget", "Zapomnij")).size(12).font(MEDIUM)).padding([5, 10]).style(outlined).on_press(edit(Edit::ForgetSites));
+        let forget =
+            button(text(t("Forget", "Zapomnij")).size(12).font(MEDIUM)).padding([5, 10]).style(outlined).on_press(edit(Edit::ForgetSites));
         trusted = trusted.push(row![list.size(12).color(colors().muted).wrapping(WRAP).width(Fill), forget].spacing(8).align_y(Center));
     }
 
@@ -785,7 +873,12 @@ fn media<'a>(client: &'a Client, app: &'a App) -> Element<'a, Message> {
     let with = move |headers| Message::Client(Client { headers, ..client.clone() }.into());
     let mut headers = column![].spacing(10);
     if client.headers.is_empty() {
-        headers = headers.push(text(t("No read authorization rules configured.", "Nie skonfigurowano reguł autoryzacji odczytu.")).size(12).font(ITALIC).color(colors().faint));
+        headers = headers.push(
+            text(t("No read authorization rules configured.", "Nie skonfigurowano reguł autoryzacji odczytu."))
+                .size(12)
+                .font(ITALIC)
+                .color(colors().faint),
+        );
     }
     for (index, header) in client.headers.iter().enumerate() {
         let input = |hint, value: &str, change: fn(&mut Header, String)| {
@@ -798,15 +891,26 @@ fn media<'a>(client: &'a Client, app: &'a App) -> Element<'a, Message> {
         let mut rest = client.headers.clone();
         rest.remove(index);
         let remove = action(TRASH, t("Remove", "Usuń"), Some(with(rest)));
-        let address = input(t("URL prefix (e.g. https://private-host.org/)", "Prefiks URL (np. https://private-host.org/)"), &header.url, |header, value| header.url = value);
-        let name = input(t("Header (Authorization / X-Api-Key)", "Nagłówek (Authorization / X-Api-Key)"), &header.name, |header, value| header.name = value);
-        let value = input(t("Value (Bearer token / key)", "Wartość (token Bearer / klucz)"), &header.value, |header, value| header.value = value).secure(true);
+        let address = input(
+            t("URL prefix (e.g. https://private-host.org/)", "Prefiks URL (np. https://private-host.org/)"),
+            &header.url,
+            |header, value| header.url = value,
+        );
+        let name =
+            input(t("Header (Authorization / X-Api-Key)", "Nagłówek (Authorization / X-Api-Key)"), &header.name, |header, value| {
+                header.name = value
+            });
+        let value =
+            input(t("Value (Bearer token / key)", "Wartość (token Bearer / klucz)"), &header.value, |header, value| header.value = value)
+                .secure(true);
         headers = headers.push(column![row![address, remove].spacing(8).align_y(Center), row![name, value].spacing(8)].spacing(6));
     }
     let add = [client.headers.clone(), vec![Header::default()]].concat();
-    let add_label = row![icon(PLUS, 14.0, colors().title), text(t("Add a rule", "Dodaj regułę")).size(12).font(MEDIUM)].spacing(6).align_y(Center);
+    let add_label =
+        row![icon(PLUS, 14.0, colors().title), text(t("Add a rule", "Dodaj regułę")).size(12).font(MEDIUM)].spacing(6).align_y(Center);
     let headers = headers.push(button(add_label).padding([7, 12]).style(outlined).on_press(with(add)));
-    let headers = headers.push(small(t("The values are saved unencrypted on this computer.", "Wartości są zapisywane na tym komputerze bez szyfrowania.")));
+    let headers = headers
+        .push(small(t("The values are saved unencrypted on this computer.", "Wartości są zapisywane na tym komputerze bez szyfrowania.")));
 
     let mut previews = column![option(
         IMAGE,
@@ -835,7 +939,10 @@ fn media<'a>(client: &'a Client, app: &'a App) -> Element<'a, Message> {
         option(
             SCROLL,
             MOTD_MEDIA,
-            t("Show images, videos and YouTube in Message of the Day dialogs.", "Pokazuj obrazy, filmy i YouTube w oknach wiadomości dnia."),
+            t(
+                "Show images, videos and YouTube in Message of the Day dialogs.",
+                "Pokazuj obrazy, filmy i YouTube w oknach wiadomości dnia.",
+            ),
             client.motd_previews,
             set!(client, motd_previews),
         ),

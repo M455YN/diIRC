@@ -1,3 +1,5 @@
+//! One connection to a server, running in the background. What happens on it reaches `online.rs` as `Event`s.
+
 use std::time::Duration;
 
 use futures::{channel::mpsc, SinkExt, Stream, StreamExt};
@@ -161,7 +163,11 @@ fn startup_step(line: &str) -> Option<Step> {
     let rest = rest.trim();
     let service = |name: &str| Some(Step::Send(Command::PRIVMSG(name.into(), rest.into())));
     match command.to_lowercase().as_str() {
-        "wait" | "sleep" => rest.parse::<f32>().ok().filter(|time| time.is_finite()).map(|time| Step::Wait(Duration::from_secs_f32(time.clamp(0.0, MAX_WAIT)))),
+        "wait" | "sleep" => rest
+            .parse::<f32>()
+            .ok()
+            .filter(|time| time.is_finite())
+            .map(|time| Step::Wait(Duration::from_secs_f32(time.clamp(0.0, MAX_WAIT)))),
         "ns" | "nickserv" => service("NickServ"),
         "cs" | "chanserv" => service("ChanServ"),
         "hs" | "hostserv" => service("HostServ"),

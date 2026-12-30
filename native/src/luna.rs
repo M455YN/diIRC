@@ -294,7 +294,11 @@ impl Luna {
     }
 
     fn features(here: Here) -> &'static str {
-        if here.avatars { "avatar" } else { "" }
+        if here.avatars {
+            "avatar"
+        } else {
+            ""
+        }
     }
 
     fn hello(here: Here, reply: bool) -> String {
@@ -329,7 +333,12 @@ impl Luna {
     /// Asks someone once which client they use. Only where the server does not pass tags on.
     pub fn probe(&mut self, shared: &mut Shared, here: Here, nick: &str) {
         let name = nick.to_lowercase();
-        if !here.announces || here.has_tags || name == here.me.to_lowercase() || self.peers.contains_key(&name) || self.probed.contains(&name) {
+        if !here.announces
+            || here.has_tags
+            || name == here.me.to_lowercase()
+            || self.peers.contains_key(&name)
+            || self.probed.contains(&name)
+        {
             return;
         }
         let key = format!("{}|{name}", here.server);
@@ -402,7 +411,8 @@ impl Luna {
     fn heard(&mut self, shared: &mut Shared, here: Here, sender: &str, way: &str, version: &str, features: &[&str], probed: bool) {
         let ignored = if here.announces { "" } else { " (ignored: handshake off)" };
         shared.note(here.server, false, format!("{way} {sender} LUNA HELLO {version} {}{ignored}", features.join(",")));
-        let is_version = (1..=24).contains(&version.len()) && version.bytes().all(|byte| byte.is_ascii_alphanumeric() || b".+-".contains(&byte));
+        let is_version =
+            (1..=24).contains(&version.len()) && version.bytes().all(|byte| byte.is_ascii_alphanumeric() || b".+-".contains(&byte));
         let is_feature = |feature: &&str| feature.len() <= 16 && feature.bytes().all(|byte| byte.is_ascii_lowercase());
         let is_me = sender.eq_ignore_ascii_case(here.me);
         if !here.announces || is_me || !is_version || features.len() > 12 || !features.iter().all(is_feature) {
@@ -410,7 +420,11 @@ impl Luna {
         }
         let name = sender.to_lowercase();
         let is_reply = features.contains(&"re");
-        let peer = Peer { nick: sender.into(), version: version.into(), features: features.iter().filter(|feature| **feature != "re").map(ToString::to_string).collect() };
+        let peer = Peer {
+            nick: sender.into(),
+            version: version.into(),
+            features: features.iter().filter(|feature| **feature != "re").map(ToString::to_string).collect(),
+        };
         // A version alone must not wipe the features that a hello told.
         if !(probed && self.peers.contains_key(&name)) {
             self.peers.insert(name.clone(), peer);
@@ -448,14 +462,19 @@ impl Luna {
 
     /// Tells the Lunas among `nicks` about our reaction.
     pub fn react<'a>(&mut self, shared: &mut Shared, here: Here, nicks: impl Iterator<Item = &'a str>, reaction: &Reaction) {
-        let nicks: Vec<&str> = nicks.filter(|nick| !nick.eq_ignore_ascii_case(here.me) && self.peers.contains_key(&nick.to_lowercase())).collect();
+        let nicks: Vec<&str> =
+            nicks.filter(|nick| !nick.eq_ignore_ascii_case(here.me) && self.peers.contains_key(&nick.to_lowercase())).collect();
         for nick in nicks.into_iter().filter(|_| here.announces) {
             self.send(shared, here, nick, reaction.write(), false, true);
         }
     }
 
     fn avatar(&mut self, shared: &mut Shared, here: Here, sender: &str, notice: bool, body: &str) -> bool {
-        shared.note(here.server, false, format!("CTCP {sender} LUNAAVATAR {body}{}", if here.avatars { "" } else { " (ignored: avatars off)" }));
+        shared.note(
+            here.server,
+            false,
+            format!("CTCP {sender} LUNAAVATAR {body}{}", if here.avatars { "" } else { " (ignored: avatars off)" }),
+        );
         if !here.avatars || !here.announces {
             return false;
         }
@@ -498,7 +517,9 @@ impl Luna {
     fn collect(&mut self, shared: &mut Shared, sender: &str, key: String, wanted: &str, place: &str, chunk: &str) -> bool {
         let id = format!("{sender}|{wanted}").to_lowercase();
         let place = place.split_once('/').and_then(|(index, total)| Some((index.parse::<usize>().ok()?, total.parse::<usize>().ok()?)));
-        let Some((index, total)) = place.filter(|(index, total)| (1..=MAX_CHUNKS).contains(total) && (1..=*total).contains(index)) else { return false };
+        let Some((index, total)) = place.filter(|(index, total)| (1..=MAX_CHUNKS).contains(total) && (1..=*total).contains(index)) else {
+            return false;
+        };
         if !is_hash(wanted) || chunk.len() > CHUNK || !self.times.contains_key(&(Did::Request, id.clone())) {
             return false;
         }
@@ -627,7 +648,10 @@ mod tests {
         luna.tag(&mut shared, here("me", true), "Ala", "#x", &tags);
         luna.tag(&mut shared, here("me", true), "Ala", "#x", &tags);
         let answers = sent(&mut luna, &mut shared);
-        assert_eq!(answers, [("Ala".into(), true, format!("LUNA HELLO {VERSION} avatar,re")), ("Ala".into(), false, "LUNAAVATAR ?".into())]);
+        assert_eq!(
+            answers,
+            [("Ala".into(), true, format!("LUNA HELLO {VERSION} avatar,re")), ("Ala".into(), false, "LUNAAVATAR ?".into())]
+        );
     }
 
     #[test]

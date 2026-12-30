@@ -118,12 +118,17 @@ fn short(answer: &str) -> String {
 async fn post(url: &str, fields: &[(&str, &str)], file_field: &str, name: &str, bytes: Vec<u8>) -> Result<String, String> {
     let (kind, body) = form(fields, file_field, name, bytes);
     // Large files take long, so only silence ends the attempt.
-    let client = Client::builder().user_agent("Mozilla/5.0").connect_timeout(Duration::from_secs(15)).read_timeout(Duration::from_secs(120));
+    let client =
+        Client::builder().user_agent("Mozilla/5.0").connect_timeout(Duration::from_secs(15)).read_timeout(Duration::from_secs(120));
     let client = client.build().map_err(|error| error.to_string())?;
     let response = client.post(url).header(CONTENT_TYPE, kind).body(body).send().await.map_err(|error| error.without_url().to_string())?;
     let status = response.status();
     let answer = response.text().await.map_err(|error| error.without_url().to_string())?;
-    if status.is_success() { Ok(answer) } else { Err(format!("{status} {}", short(&answer))) }
+    if status.is_success() {
+        Ok(answer)
+    } else {
+        Err(format!("{status} {}", short(&answer)))
+    }
 }
 
 /// The content type and the body of a form with a file.

@@ -48,12 +48,20 @@ impl Source {
     pub fn of(client: &Settings) -> Self {
         let url = client.custom_update_url.trim();
         match client.channel {
-            Channel::Official => Self { manifest: OFFICIAL_MANIFEST.into(), releases: Some(OFFICIAL_RELEASES.into()), key: OFFICIAL_KEY.into() },
+            Channel::Official => {
+                Self { manifest: OFFICIAL_MANIFEST.into(), releases: Some(OFFICIAL_RELEASES.into()), key: OFFICIAL_KEY.into() }
+            }
             Channel::Custom if !url.is_empty() => {
                 let key = client.custom_update_key.trim();
-                Self { manifest: url.into(), releases: url.strip_suffix(LATEST).map(Into::into), key: if key.is_empty() { KEY.into() } else { bare_key(key) } }
+                Self {
+                    manifest: url.into(),
+                    releases: url.strip_suffix(LATEST).map(Into::into),
+                    key: if key.is_empty() { KEY.into() } else { bare_key(key) },
+                }
             }
-            Channel::Skipahead | Channel::Custom => Self { manifest: format!("{RELEASES}{LATEST}"), releases: Some(RELEASES.into()), key: KEY.into() },
+            Channel::Skipahead | Channel::Custom => {
+                Self { manifest: format!("{RELEASES}{LATEST}"), releases: Some(RELEASES.into()), key: KEY.into() }
+            }
         }
     }
 
@@ -104,7 +112,11 @@ pub async fn check(settings: Settings) -> Option<Box<Release>> {
     if let Ok(exe) = std::env::current_exe() {
         let _ = std::fs::remove_file(beside(&exe, ".old"));
     }
-    if settings.updates == Updates::Off { None } else { check_now(settings).await.ok()? }
+    if settings.updates == Updates::Off {
+        None
+    } else {
+        check_now(settings).await.ok()?
+    }
 }
 
 /// Looks for a newer version when the user asks for it.
@@ -130,7 +142,8 @@ async fn find(client: &Client, source: Source, current: &Version, any: bool) -> 
     let signature = String::from_utf8(signature).map_err(|error| failed(error.to_string()))?;
     // Without the marks of Markdown.
     let notes = crate::changelog::native_part(manifest["notes"].as_str().unwrap_or_default()).replace("**", "");
-    let notes: Vec<_> = notes.lines().map(|line| if line.starts_with('#') { line.trim_start_matches('#').trim() } else { line.trim_end() }).collect();
+    let notes: Vec<_> =
+        notes.lines().map(|line| if line.starts_with('#') { line.trim_start_matches('#').trim() } else { line.trim_end() }).collect();
     Ok(Some(Release { version, notes: notes.join("\n").trim().to_string(), signature, source }))
 }
 
@@ -226,7 +239,9 @@ mod tests {
 
     #[test]
     fn every_channel_has_its_own_place_and_key() {
-        let of = |channel, url: &str, key: &str| Source::of(&Settings { channel, custom_update_url: url.into(), custom_update_key: key.into(), ..Settings::default() });
+        let of = |channel, url: &str, key: &str| {
+            Source::of(&Settings { channel, custom_update_url: url.into(), custom_update_key: key.into(), ..Settings::default() })
+        };
         let version = Version::parse("1.2.3").unwrap();
         let own = of(Channel::Skipahead, "https://x/y.json", "k");
         assert_eq!((own.key.as_str(), own.file(&version, "f")), (KEY, format!("{RELEASES}/download/v1.2.3/f")));
@@ -234,7 +249,10 @@ mod tests {
         assert_eq!(of(Channel::Custom, " ", ""), own, "nothing was entered yet");
         let custom = of(Channel::Custom, "https://a.example/luna/latest.json", "");
         assert_eq!((custom.key.as_str(), custom.file(&version, "f").as_str()), (KEY, "https://a.example/luna/f"));
-        assert_eq!(of(Channel::Custom, "https://github.com/a/b/releases/latest/download/latest.json", "").file(&version, "f"), "https://github.com/a/b/releases/download/v1.2.3/f");
+        assert_eq!(
+            of(Channel::Custom, "https://github.com/a/b/releases/latest/download/latest.json", "").file(&version, "f"),
+            "https://github.com/a/b/releases/download/v1.2.3/f"
+        );
         // As the Tauri client writes it, and alone.
         let file = "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IEFDRDIyQTI2NzQ2MDVGQTkKUldTcFgyQjBKaXJTck9OMU11SDd2dkFjVmtUMkx3SFk2ODQwRk9mTUYzWWxyRHFWTTl4eXdWZVkK";
         assert_eq!((bare_key(file).as_str(), bare_key(OFFICIAL_KEY).as_str()), (OFFICIAL_KEY, OFFICIAL_KEY));
@@ -266,8 +284,12 @@ mod tests {
                 let length = stream.read(&mut request).unwrap_or_default();
                 let request = String::from_utf8_lossy(&request[..length]).into_owned();
                 let (status, body) = match request.split(' ').nth(1).unwrap_or_default() {
-                    "/latest/download/latest.json" => ("200 OK", r##"{"version":"0.3.5-20","notes":"# Luna\r\n## Nowości\r\n- **Nowe**\r\n# Wersja Tauri\r\n- x"}"##),
-                    path if path.starts_with("/download/v0.3.5-20/luna-native_0.3.5-20_") && path.ends_with(".sig") => ("200 OK", SIGNATURE),
+                    "/latest/download/latest.json" => {
+                        ("200 OK", r##"{"version":"0.3.5-20","notes":"# Luna\r\n## Nowości\r\n- **Nowe**\r\n# Wersja Tauri\r\n- x"}"##)
+                    }
+                    path if path.starts_with("/download/v0.3.5-20/luna-native_0.3.5-20_") && path.ends_with(".sig") => {
+                        ("200 OK", SIGNATURE)
+                    }
                     path if path.starts_with("/download/v0.3.5-20/luna-native_0.3.5-20_") => ("200 OK", "new program"),
                     _ => ("404 Not Found", ""),
                 };
@@ -288,7 +310,9 @@ mod tests {
         }
         assert!(look(&format!("{releases}/missing"), "0.3.5-19").is_err());
         // After a change of the channel an older version is offered too, but never the same one.
-        let any = |current: &str| runtime.block_on(find(&client, release.source.clone(), &Version::parse(current).unwrap(), true)).unwrap().is_some();
+        let any = |current: &str| {
+            runtime.block_on(find(&client, release.source.clone(), &Version::parse(current).unwrap(), true)).unwrap().is_some()
+        };
         assert!(any("0.4.0-1") && any("0.3.5-19") && !any("0.3.5-20"));
         // A place without the native client says so.
         let other = Source { releases: None, ..release.source.clone() };

@@ -120,7 +120,8 @@ impl Window {
         let Some((key, value)) = word.split_once(':') else {
             let word = word.to_lowercase();
             let is_used = |filter: &str| self.query.chips.iter().any(|chip| excludes(filter, chip.filter));
-            let fitting: Vec<usize> = (0..FILTERS.len()).filter(|index| FILTERS[*index].starts_with(&word) && !is_used(FILTERS[*index])).collect();
+            let fitting: Vec<usize> =
+                (0..FILTERS.len()).filter(|index| FILTERS[*index].starts_with(&word) && !is_used(FILTERS[*index])).collect();
             return (!fitting.is_empty()).then_some(Popup::Filters(fitting));
         };
         let filter = FILTERS.into_iter().find(|filter| filter.trim_end_matches(':').eq_ignore_ascii_case(key))?;
@@ -139,7 +140,9 @@ impl Window {
     pub fn insert(&mut self, filter: &str, value: &str) {
         let start = self.text.rfind(' ').map_or(0, |index| index + 1);
         // Some filters rule each other out.
-        let stays = |word: &&str| !FILTERS.into_iter().any(|other| other != filter && excludes(filter, other) && word.to_lowercase().starts_with(other));
+        let stays = |word: &&str| {
+            !FILTERS.into_iter().any(|other| other != filter && excludes(filter, other) && word.to_lowercase().starts_with(other))
+        };
         let before: Vec<&str> = self.text[..start].split(' ').filter(stays).collect();
         let end = if value.is_empty() { "" } else { " " };
         self.write(format!("{}{filter}{value}{end}", before.join(" ")));
@@ -215,7 +218,8 @@ impl Query {
                         Some(filter) => {
                             let Some(day) = day(value, today) else { continue };
                             add(filter, day.to_string());
-                            let (start, end) = (|day: NaiveDate| Some(format!("{day} 00:00:00")), |day: NaiveDate| Some(format!("{day} 23:59:59")));
+                            let (start, end) =
+                                (|day: NaiveDate| Some(format!("{day} 00:00:00")), |day: NaiveDate| Some(format!("{day} 23:59:59")));
                             match filter {
                                 "before:" => query.before = day.pred_opt().and_then(end),
                                 "after:" => query.after = day.succ_opt().and_then(start),
@@ -260,7 +264,13 @@ impl Query {
 
     /// The parts of a result to mark, in order and without overlaps.
     pub fn marks(&self, text: &str) -> Vec<Range<usize>> {
-        let mut found: Vec<Range<usize>> = self.wanted.iter().flat_map(|regex| regex.find_iter(text)).map(|found| found.range()).filter(|range| !range.is_empty()).collect();
+        let mut found: Vec<Range<usize>> = self
+            .wanted
+            .iter()
+            .flat_map(|regex| regex.find_iter(text))
+            .map(|found| found.range())
+            .filter(|range| !range.is_empty())
+            .collect();
         found.sort_by_key(|range| range.start);
         let mut marks: Vec<Range<usize>> = Vec::new();
         for range in found {
@@ -299,7 +309,10 @@ fn tokens(text: &str) -> Vec<(Range<usize>, Token<'_>)> {
         });
         let word = rest.split(char::is_whitespace).next().unwrap_or_default();
         let (token, length) = match (pattern, closed('"')) {
-            (Some(pattern), _) => (Token::Regex(negated, pattern), pattern.len() + 2 + rest[pattern.len() + 2..].find(char::is_whitespace).unwrap_or(rest.len() - pattern.len() - 2)),
+            (Some(pattern), _) => (
+                Token::Regex(negated, pattern),
+                pattern.len() + 2 + rest[pattern.len() + 2..].find(char::is_whitespace).unwrap_or(rest.len() - pattern.len() - 2),
+            ),
             (_, Some(phrase)) => (Token::Phrase(negated, phrase), phrase.len() + 2),
             _ => (Token::Word(negated, word), word.len()),
         };
@@ -316,14 +329,23 @@ fn day(value: &str, today: NaiveDate) -> Option<NaiveDate> {
     match value.to_lowercase().as_str() {
         "today" => Some(today),
         "yesterday" => today.checked_sub_days(Days::new(1)),
-        value => ["%Y-%m-%d", "%d.%m.%Y", "%Y/%m/%d"].into_iter().find_map(|format| NaiveDate::parse_from_str(value, format).ok()).filter(|day| *day >= NaiveDate::from_ymd_opt(1000, 1, 1).unwrap_or_default()),
+        value => ["%Y-%m-%d", "%d.%m.%Y", "%Y/%m/%d"]
+            .into_iter()
+            .find_map(|format| NaiveDate::parse_from_str(value, format).ok())
+            .filter(|day| *day >= NaiveDate::from_ymd_opt(1000, 1, 1).unwrap_or_default()),
     }
 }
 
 /// The nicks someone means in `from:`: those of people with that nick or real name, or with a part of it.
 pub fn senders(name: &str, people: &[(String, String)]) -> Vec<String> {
     let name = name.to_lowercase();
-    let find = |fits: &dyn Fn(&str) -> bool| people.iter().filter(|(nick, real)| fits(&nick.to_lowercase()) || fits(&real.to_lowercase())).map(|(nick, _)| nick.to_lowercase()).collect::<Vec<_>>();
+    let find = |fits: &dyn Fn(&str) -> bool| {
+        people
+            .iter()
+            .filter(|(nick, real)| fits(&nick.to_lowercase()) || fits(&real.to_lowercase()))
+            .map(|(nick, _)| nick.to_lowercase())
+            .collect::<Vec<_>>()
+    };
     let mut nicks = find(&|other| other == name);
     if nicks.is_empty() {
         nicks = find(&|other| other.contains(&name));
@@ -339,7 +361,9 @@ pub fn run(history: &History, target: &str, query: &Query, senders: &[String], n
     let mut count = 0;
     history.each(target, |entry| {
         let line = Line::new(entry);
-        let Some(nick) = line.nick.filter(|nick| !line.text.is_empty() && query.matches(nick, &line.time, &line.text, senders)) else { return };
+        let Some(nick) = line.nick.filter(|nick| !line.text.is_empty() && query.matches(nick, &line.time, &line.text, senders)) else {
+            return;
+        };
         count += 1;
         if newest && hits.len() == KEPT {
             hits.pop_front();
@@ -375,7 +399,12 @@ mod tests {
         assert!(!matches("kot -żółw", "Kot i żółw") && !matches("-\"kot i\"", "Kot i żółw") && matches("-pies", "Kot i żółw"));
         assert!(matches(r"/message \d+:/", "Message 12: x") && !matches(r"-/\d+/", "12") && matches("/KOT/i", "kot"));
         // A path and a link are plain words, and so is a pattern that has only begun.
-        assert!(matches("/usr/bin/x", "in /usr/bin/x") && matches("https://a.b/c", "see https://a.b/c") && matches("a.c", "a.c") && !matches("a.c", "abc"));
+        assert!(
+            matches("/usr/bin/x", "in /usr/bin/x")
+                && matches("https://a.b/c", "see https://a.b/c")
+                && matches("a.c", "a.c")
+                && !matches("a.c", "abc")
+        );
         // Nothing to look for yet, or not a valid pattern.
         for query in ["", "  ", "-", "from:", "from:@", "before:2026-1", "/(/", "\"\""] {
             assert!(Query::new(query, today()).is_empty(), "{query}");
@@ -436,7 +465,9 @@ mod tests {
 
     #[test]
     fn marks_fall_on_whole_letters_and_do_not_overlap() {
-        let marked = |query: &str, text: &str| Query::new(query, today()).marks(text).into_iter().map(|range| text[range].to_string()).collect::<Vec<_>>();
+        let marked = |query: &str, text: &str| {
+            Query::new(query, today()).marks(text).into_iter().map(|range| text[range].to_string()).collect::<Vec<_>>()
+        };
         assert_eq!(marked("żółw łw. kot -x", "İ Żółw. kotKOT"), ["Żółw.", "kotKOT"]);
         assert!(marked("/a*/", "bbb").is_empty());
     }
@@ -445,7 +476,12 @@ mod tests {
     fn the_whole_history_is_searched_and_the_newest_come_first() {
         let root = std::env::temp_dir().join(format!("luna-search-{}", crate::servers::new_id()));
         let history = History::new(root.join("old"), root.join("logs"));
-        let entry = |sender: &str, n: usize, text: String| Entry { time: format!("2026-12-24 {:02}:{:02}:{:02}", n / 3600, n / 60 % 60, n % 60), sender: sender.into(), text, ..Entry::default() };
+        let entry = |sender: &str, n: usize, text: String| Entry {
+            time: format!("2026-12-24 {:02}:{:02}:{:02}", n / 3600, n / 60 % 60, n % 60),
+            sender: sender.into(),
+            text,
+            ..Entry::default()
+        };
         std::fs::create_dir_all(root.join("logs")).unwrap();
         let log: String = (0..KEPT + 5).map(|n| format!("[{}] <Ann> \u{2}kot\u{2} {n}\n", entry("", n, String::new()).time)).collect();
         std::fs::write(root.join("logs/#a.log"), log).unwrap();

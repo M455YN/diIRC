@@ -1,0 +1,4 @@
+# `cargo fmt` keeps the whole code in one shape.
+max_width = 140
+use_small_heuristics = "Max"
+newline_style = "Unix"

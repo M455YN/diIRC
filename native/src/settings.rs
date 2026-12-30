@@ -318,13 +318,21 @@ impl App {
             (_, true, None) => {
                 let ignored = [list.clone(), vec![mask.to_string()]].concat();
                 self.set_client(Client { ignored, ..self.client.clone() });
-                if polish { format!("Ignorujesz teraz {mask}.") } else { format!("Now ignoring {mask}.") }
+                if polish {
+                    format!("Ignorujesz teraz {mask}.")
+                } else {
+                    format!("Now ignoring {mask}.")
+                }
             }
             (_, false, Some(place)) => {
                 let mut ignored = list.clone();
                 ignored.remove(place);
                 self.set_client(Client { ignored, ..self.client.clone() });
-                if polish { format!("Przestajesz ignorować {mask}.") } else { format!("No longer ignoring {mask}.") }
+                if polish {
+                    format!("Przestajesz ignorować {mask}.")
+                } else {
+                    format!("No longer ignoring {mask}.")
+                }
             }
         };
         if let Some(session) = self.sessions.get_mut(self.active) {
@@ -337,7 +345,9 @@ impl App {
 async fn save(content: String, passwords: bool) -> Result<bool, String> {
     let kind = if passwords { "full" } else { "no-passwords" };
     let name = format!("luna-irc-{kind}-{}.json", chrono::Local::now().format("%Y-%m-%d"));
-    let Some(file) = rfd::AsyncFileDialog::new().add_filter("JSON", &["json"]).set_file_name(name).save_file().await else { return Ok(false) };
+    let Some(file) = rfd::AsyncFileDialog::new().add_filter("JSON", &["json"]).set_file_name(name).save_file().await else {
+        return Ok(false);
+    };
     let path = file.path();
     let (Some(folder), Some(name)) = (path.parent(), path.file_name()) else { return Err(path.display().to_string()) };
     servers::write(folder, &name.to_string_lossy(), content.as_bytes()).map_err(|error| error.to_string())?;

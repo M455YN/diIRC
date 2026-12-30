@@ -5,8 +5,8 @@ use iced::widget::column;
 use super::form::{heading, small};
 use super::person::{entry, framed as menu_frame, ENTRY};
 use super::*;
-use crate::tiles;
 use crate::channels::{ChannelMenu, Do, Kind, List, Window, FIELD_ID};
+use crate::tiles;
 
 /// shortcut: only the biggest are drawn, as every row costs time; writing in the filter finds the others.
 const SHOWN: usize = 200;
@@ -14,13 +14,41 @@ const MENU: f32 = 256.0;
 const MARGIN: f32 = 8.0;
 
 const FLAGS: [(char, Both, Both); 7] = [
-    ('i', Both("Invite only (+i)", "Tylko na zaproszenie (+i)"), Both("Only invited users can join this channel", "Na kanał mogą wejść tylko zaproszeni")),
-    ('m', Both("Moderated (+m)", "Moderowany (+m)"), Both("Only operators and voiced users can speak", "Pisać mogą tylko operatorzy i osoby z voice")),
-    ('n', Both("No external messages (+n)", "Bez wiadomości z zewnątrz (+n)"), Both("Users outside the channel cannot write to it", "Osoby spoza kanału nie mogą na nim pisać")),
-    ('t', Both("Topic protection (+t)", "Ochrona tematu (+t)"), Both("Only operators can change the topic", "Temat mogą zmieniać tylko operatorzy")),
-    ('p', Both("Private channel (+p)", "Kanał prywatny (+p)"), Both("Hidden in the channel list. Many servers support only +s.", "Ukryty na liście kanałów. Wiele serwerów obsługuje tylko +s.")),
-    ('s', Both("Secret channel (+s)", "Kanał tajny (+s)"), Both("Hidden in the channel list and in queries", "Ukryty na liście kanałów i w zapytaniach")),
-    ('a', Both("Anonymous channel (+a)", "Kanał anonimowy (+a)"), Both("Hides the nicknames in messages. Few servers support it.", "Ukrywa nicki w wiadomościach. Obsługuje go niewiele serwerów.")),
+    (
+        'i',
+        Both("Invite only (+i)", "Tylko na zaproszenie (+i)"),
+        Both("Only invited users can join this channel", "Na kanał mogą wejść tylko zaproszeni"),
+    ),
+    (
+        'm',
+        Both("Moderated (+m)", "Moderowany (+m)"),
+        Both("Only operators and voiced users can speak", "Pisać mogą tylko operatorzy i osoby z voice"),
+    ),
+    (
+        'n',
+        Both("No external messages (+n)", "Bez wiadomości z zewnątrz (+n)"),
+        Both("Users outside the channel cannot write to it", "Osoby spoza kanału nie mogą na nim pisać"),
+    ),
+    (
+        't',
+        Both("Topic protection (+t)", "Ochrona tematu (+t)"),
+        Both("Only operators can change the topic", "Temat mogą zmieniać tylko operatorzy"),
+    ),
+    (
+        'p',
+        Both("Private channel (+p)", "Kanał prywatny (+p)"),
+        Both("Hidden in the channel list. Many servers support only +s.", "Ukryty na liście kanałów. Wiele serwerów obsługuje tylko +s."),
+    ),
+    (
+        's',
+        Both("Secret channel (+s)", "Kanał tajny (+s)"),
+        Both("Hidden in the channel list and in queries", "Ukryty na liście kanałów i w zapytaniach"),
+    ),
+    (
+        'a',
+        Both("Anonymous channel (+a)", "Kanał anonimowy (+a)"),
+        Both("Hides the nicknames in messages. Few servers support it.", "Ukrywa nicki w wiadomościach. Obsługuje go niewiele serwerów."),
+    ),
 ];
 
 fn act(action: Do) -> Message {
@@ -52,46 +80,92 @@ impl Window {
                 let is_operator = session.model.has_status(&self.channel, &session.model.nick, &['~', '&', '@', '%']);
                 let locked = has('t') && !is_operator;
                 let note = if !online {
-                    Some(t("You are not connected to the server. The topic can only be changed while connected.", "Nie jesteś połączony z serwerem. Temat można zmienić tylko podczas połączenia."))
+                    Some(t(
+                        "You are not connected to the server. The topic can only be changed while connected.",
+                        "Nie jesteś połączony z serwerem. Temat można zmienić tylko podczas połączenia.",
+                    ))
                 } else {
-                    locked.then(|| t("Topic is locked (+t): only channel operators can change it.", "Temat jest zablokowany (+t): zmienić go mogą tylko operatorzy kanału."))
+                    locked.then(|| {
+                        t(
+                            "Topic is locked (+t): only channel operators can change it.",
+                            "Temat jest zablokowany (+t): zmienić go mogą tylko operatorzy kanału.",
+                        )
+                    })
                 };
                 let label = format!("{} {}", t("Channel topic for", "Temat kanału"), self.channel);
                 column![title_line(t("Edit channel topic", "Edytuj temat kanału"))]
                     .push(note.map(|note| text(note).size(12).color(AMBER).wrapping(WRAP)))
                     .push(error)
-                    .push(column![text(label).size(12).font(BOLD).color(colors().body).wrapping(WRAP), input(t("Set a topic for this channel...", "Ustaw temat tego kanału..."))].spacing(8))
+                    .push(
+                        column![
+                            text(label).size(12).font(BOLD).color(colors().body).wrapping(WRAP),
+                            input(t("Set a topic for this channel...", "Ustaw temat tego kanału..."))
+                        ]
+                        .spacing(8),
+                    )
                     .push(row![space().width(Fill), cancel(), submit(t("Save topic", "Zapisz temat"), !locked)].spacing(8))
                     .spacing(16)
                     .width(448)
                     .into()
             }
             Kind::Password => {
-                let about = format!("{} {} {}", t("The channel", "Kanał"), self.channel, t("requires a password to join.", "wymaga hasła, żeby na niego wejść."));
+                let about = format!(
+                    "{} {} {}",
+                    t("The channel", "Kanał"),
+                    self.channel,
+                    t("requires a password to join.", "wymaga hasła, żeby na niego wejść.")
+                );
                 let label = if self.waiting { t("Joining...", "Dołączanie...") } else { t("Join channel", "Dołącz do kanału") };
-                column![title_line(t("Password protected channel", "Kanał chroniony hasłem")), text(about).color(colors().muted).wrapping(WRAP).width(Fill).align_x(Center)]
-                    .push(error)
-                    .push(column![heading(t("Channel password", "Hasło kanału")), input(t("Enter channel password...", "Wpisz hasło kanału...")).secure(true)].spacing(8))
-                    .push(row![space().width(Fill), cancel(), submit(label, !self.text.trim().is_empty())].spacing(8))
-                    .spacing(16)
-                    .width(420)
-                    .into()
+                column![
+                    title_line(t("Password protected channel", "Kanał chroniony hasłem")),
+                    text(about).color(colors().muted).wrapping(WRAP).width(Fill).align_x(Center)
+                ]
+                .push(error)
+                .push(
+                    column![
+                        heading(t("Channel password", "Hasło kanału")),
+                        input(t("Enter channel password...", "Wpisz hasło kanału...")).secure(true)
+                    ]
+                    .spacing(8),
+                )
+                .push(row![space().width(Fill), cancel(), submit(label, !self.text.trim().is_empty())].spacing(8))
+                .spacing(16)
+                .width(420)
+                .into()
             }
             Kind::Refused => {
                 let close = row![space().width(Fill), primary(t("Close", "Zamknij")).on_press(Message::Cancel)];
                 let about = text(self.channel.as_str()).font(SEMIBOLD).color(colors().body).wrapping(WRAP).width(Fill).align_x(Center);
-                column![title_line(t("Cannot join channel", "Nie można dołączyć do kanału")), about].push(error).push(close).spacing(16).width(420).into()
+                column![title_line(t("Cannot join channel", "Nie można dołączyć do kanału")), about]
+                    .push(error)
+                    .push(close)
+                    .spacing(16)
+                    .width(420)
+                    .into()
             }
             Kind::Settings { changing, invitee, invited } => {
                 let has_key = has('k') || session.server.key(&self.channel).is_some();
-                let hint = if has_key { t("Enter new password...", "Wpisz nowe hasło...") } else { t("Enter password...", "Wpisz hasło...") };
+                let hint =
+                    if has_key { t("Enter new password...", "Wpisz nowe hasło...") } else { t("Enter password...", "Wpisz hasło...") };
                 let mark = has_key.then(|| text(t("Protected", "Chroniony")).size(12).font(SEMIBOLD).color(EMERALD));
                 let password = column![
-                    row![icon(LOCK, 16.0, INDIGO), text(t("Channel password (+k)", "Hasło kanału (+k)")).font(SEMIBOLD).color(colors().strong).width(Fill)].push(mark).spacing(8).align_y(Center),
-                    small(t("Set a password required to join this channel or remove existing protection.", "Ustaw hasło wymagane do dołączenia do tego kanału lub usuń istniejącą ochronę.")),
-                    row![input(hint).secure(true), submit(t("Set password", "Ustaw hasło"), !self.text.trim().is_empty())].spacing(8).align_y(Center),
+                    row![
+                        icon(LOCK, 16.0, INDIGO),
+                        text(t("Channel password (+k)", "Hasło kanału (+k)")).font(SEMIBOLD).color(colors().strong).width(Fill)
+                    ]
+                    .push(mark)
+                    .spacing(8)
+                    .align_y(Center),
+                    small(t(
+                        "Set a password required to join this channel or remove existing protection.",
+                        "Ustaw hasło wymagane do dołączenia do tego kanału lub usuń istniejącą ochronę."
+                    )),
+                    row![input(hint).secure(true), submit(t("Set password", "Ustaw hasło"), !self.text.trim().is_empty())]
+                        .spacing(8)
+                        .align_y(Center),
                 ];
-                let remove = secondary(t("Remove password", "Usuń hasło")).on_press_maybe((online && !self.waiting).then_some(act(Do::RemoveKey)));
+                let remove =
+                    secondary(t("Remove password", "Usuń hasło")).on_press_maybe((online && !self.waiting).then_some(act(Do::RemoveKey)));
                 let password = password.push(has_key.then(|| row![space().width(Fill), remove]));
 
                 let mut list = column![setting(password.spacing(10)), heading(t("Channel flags", "Flagi kanału"))].spacing(8);
@@ -101,18 +175,24 @@ impl Window {
                     let on = changing.get(&flag).copied().unwrap_or(has(flag));
                     list = list.push(switch(label.get(), about.get(), on, move |on| act(Do::Flag(flag, on))));
                     if flag == 'i' && has(flag) {
-                        let nick = field(t("Enter nickname...", "Wpisz nick..."), invitee).on_input(|text| act(Do::Invitee(text))).on_submit(act(Do::Invite));
+                        let nick = field(t("Enter nickname...", "Wpisz nick..."), invitee)
+                            .on_input(|text| act(Do::Invitee(text)))
+                            .on_submit(act(Do::Invite));
                         let ready = online && !self.waiting && !invitee.trim().is_empty();
                         let send = primary(t("Send invite", "Wyślij zaproszenie")).on_press_maybe(ready.then_some(act(Do::Invite)));
-                        let sent = invited.as_ref().map(|nick| text(format!("{} {nick}", t("Invite sent to", "Wysłano zaproszenie do"))).size(12).color(EMERALD).wrapping(WRAP));
+                        let sent = invited.as_ref().map(|nick| {
+                            text(format!("{} {nick}", t("Invite sent to", "Wysłano zaproszenie do"))).size(12).color(EMERALD).wrapping(WRAP)
+                        });
                         let label = text(t("Invite user to channel", "Zaproś użytkownika na kanał")).font(SEMIBOLD).color(colors().strong);
                         list = list.push(setting(column![label, row![nick, send].spacing(8).align_y(Center)].push(sent).spacing(8)));
                     }
                 }
                 let about = format!("{} {}", t("Channel flags and password for", "Flagi i hasło kanału"), self.channel);
-                column![
-                    column![title_line(t("Channel settings (operator)", "Ustawienia kanału (operator)")), text(about).size(12).color(colors().muted).wrapping(WRAP).width(Fill).align_x(Center)].spacing(4),
+                column![column![
+                    title_line(t("Channel settings (operator)", "Ustawienia kanału (operator)")),
+                    text(about).size(12).color(colors().muted).wrapping(WRAP).width(Fill).align_x(Center)
                 ]
+                .spacing(4),]
                 .push(error)
                 .push(container(scroll(container(list).padding(padding::right(12)))).max_height(480))
                 .push(row![space().width(Fill), primary(t("Close", "Zamknij")).on_press(Message::Cancel)])
@@ -133,17 +213,27 @@ impl List {
             t("Not connected to the server.", "Brak połączenia z serwerem.").into()
         } else {
             let users: u64 = self.channels.iter().map(|channel| u64::from(channel.users)).sum();
-            if polish() { format!("Kanałów: {count}, użytkowników łącznie: {users}.") } else { format!("{count} channels with {users} users in total.") }
+            if polish() {
+                format!("Kanałów: {count}, użytkowników łącznie: {users}.")
+            } else {
+                format!("{count} channels with {users} users in total.")
+            }
         };
-        let filter = field(t("Find channel or topic", "Szukaj kanału lub tematu"), &self.filter).id(FIELD_ID).on_input(|text| act(Do::Filter(text)));
+        let filter =
+            field(t("Find channel or topic", "Szukaj kanału lub tematu"), &self.filter).id(FIELD_ID).on_input(|text| act(Do::Filter(text)));
         let min = field(t("Min. users", "Min. użytkowników"), &self.min_users).on_input(|text| act(Do::MinUsers(text))).width(160);
         let refresh = secondary(t("Refresh", "Odśwież")).on_press_maybe((online && !self.loading).then_some(act(Do::Refresh)));
 
         let cell = |label: &'a str, color| text(label).size(12).color(color).wrapping(text::Wrapping::None);
         let line = |name: Element<'a, Message>, users: Element<'a, Message>, topic: Element<'a, Message>, join: Element<'a, Message>| {
-            row![container(name).width(170).clip(true), container(users).width(90).align_right(90), container(topic).width(Fill).clip(true), container(join).width(76).align_right(76)]
-                .spacing(12)
-                .align_y(Center)
+            row![
+                container(name).width(170).clip(true),
+                container(users).width(90).align_right(90),
+                container(topic).width(Fill).clip(true),
+                container(join).width(76).align_right(76)
+            ]
+            .spacing(12)
+            .align_y(Center)
         };
         let head = |label| cell(label, colors().body).font(SEMIBOLD).into();
         let head = line(head(t("Channel", "Kanał")), head(t("Users", "Użytkownicy")), head(t("Topic", "Temat")), space().into());
@@ -159,13 +249,18 @@ impl List {
         }
         let hidden = self.visible.len().saturating_sub(SHOWN);
         let note = if hidden > 0 {
-            Some(format!("{}: {hidden}. {}", t("Not shown", "Nie pokazano"), t("Write a part of the name to find them.", "Wpisz część nazwy, żeby je znaleźć.")))
+            Some(format!(
+                "{}: {hidden}. {}",
+                t("Not shown", "Nie pokazano"),
+                t("Write a part of the name to find them.", "Wpisz część nazwy, żeby je znaleźć.")
+            ))
         } else {
             (!self.loading && self.visible.is_empty()).then(|| t("No channels found.", "Brak kanałów.").into())
         };
         rows = rows.push(note.map(|note| container(text(note).size(12).color(colors().muted)).center_x(Fill).padding([16, 12])));
         let table = column![container(head).padding([8, 12]), container(scroll(rows)).max_height(400)];
-        let table = container(table).style(|_| container::background(colors().card).border(border::rounded(8).width(1).color(colors().edge)));
+        let table =
+            container(table).style(|_| container::background(colors().card).border(border::rounded(8).width(1).color(colors().edge)));
         let title = text(t("Channel list", "Lista kanałów")).size(20).font(BOLD).color(colors().title);
         column![column![title, text(about).size(12).color(colors().muted)].spacing(4)]
             .push(error)
@@ -190,14 +285,24 @@ impl ChannelMenu {
             let scope = Scope::Chat(session.server.id.clone(), channel.clone());
             let is_channel = is_channel(channel);
             let settings = is_channel.then(|| {
-                entry(SLIDERS, grey, t("Channel settings (operator)", "Ustawienia kanału (operator)").into(), can_change.then(|| act(Do::Settings(channel.clone()))))
+                entry(
+                    SLIDERS,
+                    grey,
+                    t("Channel settings (operator)", "Ustawienia kanału (operator)").into(),
+                    can_change.then(|| act(Do::Settings(channel.clone()))),
+                )
             });
             let leave = if is_channel { t("Leave channel", "Opuść kanał") } else { t("Close PM", "Zamknij PW") };
-            let entries = column![entry(TILES, grey, t("Open beside", "Otwórz obok").into(), Some(Message::Tile(tiles::Do::Beside(channel.clone()))))]
-                .push(settings)
-                .push(entry(BELL, grey, t("Notifications", "Powiadomienia").into(), Some(Message::Alerts(scope))))
-                .push(container(bar(Fill, 1, colors().line, border::radius(0))).padding([4, 0]))
-                .push(entry(X, ROSE, leave.into(), Some(Message::Leave(channel.clone()))));
+            let entries = column![entry(
+                TILES,
+                grey,
+                t("Open beside", "Otwórz obok").into(),
+                Some(Message::Tile(tiles::Do::Beside(channel.clone())))
+            )]
+            .push(settings)
+            .push(entry(BELL, grey, t("Notifications", "Powiadomienia").into(), Some(Message::Alerts(scope))))
+            .push(container(bar(Fill, 1, colors().line, border::radius(0))).padding([4, 0]))
+            .push(entry(X, ROSE, leave.into(), Some(Message::Leave(channel.clone()))));
             let height = if is_channel { 4.0 } else { 3.0 } * ENTRY + 19.0;
             let left = at.x.min(window.width - MENU - MARGIN).max(MARGIN);
             let top = at.y.min(window.height - height - MARGIN).max(MARGIN);

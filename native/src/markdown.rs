@@ -197,7 +197,9 @@ fn read(text: &str, look: Look, link: Option<&str>, spoilers: &mut usize, out: &
                 let inner = &rest[2..];
                 let end = runs(inner, next).find(|(end, closing)| {
                     let after = inner[end + closing..].chars().next();
-                    *closing == 2 && !inner[..*end].ends_with(char::is_whitespace) && !(next == '_' && after.is_some_and(char::is_alphanumeric))
+                    *closing == 2
+                        && !inner[..*end].ends_with(char::is_whitespace)
+                        && !(next == '_' && after.is_some_and(char::is_alphanumeric))
                 });
                 if let Some((end, _)) = end.filter(|_| !inner.starts_with(char::is_whitespace)) {
                     let look = if next == '_' { Look { underline: true, ..look } } else { Look { strike: true, ..look } };
@@ -421,9 +423,21 @@ mod tests {
         let pieces = |pieces: &[Piece]| {
             let show = |piece: &Piece| {
                 let Look { bold, italic, underline, strike, code, spoiler } = piece.look;
-                let marks = [(bold, "b"), (italic, "i"), (underline, "u"), (strike, "s"), (code, "c"), (spoiler.is_some(), "h"), (piece.link.is_some(), "l")];
+                let marks = [
+                    (bold, "b"),
+                    (italic, "i"),
+                    (underline, "u"),
+                    (strike, "s"),
+                    (code, "c"),
+                    (spoiler.is_some(), "h"),
+                    (piece.link.is_some(), "l"),
+                ];
                 let marks: String = marks.iter().filter(|mark| mark.0).map(|mark| mark.1).collect();
-                if marks.is_empty() { piece.text.clone() } else { format!("{marks}({})", piece.text) }
+                if marks.is_empty() {
+                    piece.text.clone()
+                } else {
+                    format!("{marks}({})", piece.text)
+                }
             };
             pieces.iter().map(show).collect::<String>()
         };
@@ -454,7 +468,25 @@ mod tests {
 
     #[test]
     fn ordinary_texts_stay_as_they_are() {
-        for text in ["", "żółw", "2 * 3 * 4", "a ** b ** c", "¯\\_(ツ)_/¯", "snake__case__name", "#kanał", ">:(", "||", "a || b", "``` otwarte", "*", "****", "~~ x ~~", "-1", "3.14", "a\nb"] {
+        for text in [
+            "",
+            "żółw",
+            "2 * 3 * 4",
+            "a ** b ** c",
+            "¯\\_(ツ)_/¯",
+            "snake__case__name",
+            "#kanał",
+            ">:(",
+            "||",
+            "a || b",
+            "``` otwarte",
+            "*",
+            "****",
+            "~~ x ~~",
+            "-1",
+            "3.14",
+            "a\nb",
+        ] {
             assert_eq!(show(&parse(text)), text);
             assert!(text.contains('\n') || !is_formatted(text), "{text}");
         }

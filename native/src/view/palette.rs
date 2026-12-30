@@ -150,8 +150,18 @@ mod tests {
                 let (a, b) = (luminance(a), luminance(b));
                 (a.max(b) + 0.05) / (a.min(b) + 0.05)
             };
-            for back in [palette.rail, palette.side, palette.chat, palette.dialog, palette.card, palette.input, palette.menu, palette.code] {
-                for text in [palette.title, palette.strong, palette.body, palette.muted, palette.link, palette.online, palette.warning, palette.code_text] {
+            for back in [palette.rail, palette.side, palette.chat, palette.dialog, palette.card, palette.input, palette.menu, palette.code]
+            {
+                for text in [
+                    palette.title,
+                    palette.strong,
+                    palette.body,
+                    palette.muted,
+                    palette.link,
+                    palette.online,
+                    palette.warning,
+                    palette.code_text,
+                ] {
                     assert!(contrast(back, text) >= 4.4, "{text:?} on {back:?}: {}", contrast(back, text));
                 }
                 assert!(contrast(back, palette.faint) >= 3.0);

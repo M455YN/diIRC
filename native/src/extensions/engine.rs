@@ -50,7 +50,11 @@ pub struct Event {
 
 #[derive(Debug, Clone)]
 pub enum What {
-    Call { call: u64, method: String, params: Value },
+    Call {
+        call: u64,
+        method: String,
+        params: Value,
+    },
     /// It could not be started.
     Failed(String),
 }
@@ -122,7 +126,17 @@ fn parts(href: String, base: Option<String>, part: Option<String>, value: String
         _ => {}
     }
     let origin = quirks::origin(&url);
-    let rest = [quirks::protocol, quirks::username, quirks::password, quirks::host, quirks::hostname, quirks::port, quirks::pathname, quirks::search, quirks::hash];
+    let rest = [
+        quirks::protocol,
+        quirks::username,
+        quirks::password,
+        quirks::host,
+        quirks::hostname,
+        quirks::port,
+        quirks::pathname,
+        quirks::search,
+        quirks::hash,
+    ];
     Some([quirks::href(&url).to_string(), origin].into_iter().chain(rest.iter().map(|part| part(&url).to_string())).collect())
 }
 
@@ -131,7 +145,9 @@ fn query(text: String) -> Vec<Vec<String>> {
 }
 
 fn form(pairs: Vec<Vec<String>>) -> String {
-    form_urlencoded::Serializer::new(String::new()).extend_pairs(pairs.iter().filter_map(|pair| Some((pair.first()?, pair.get(1)?)))).finish()
+    form_urlencoded::Serializer::new(String::new())
+        .extend_pairs(pairs.iter().filter_map(|pair| Some((pair.first()?, pair.get(1)?))))
+        .finish()
 }
 
 /// Runs one waiting task. False when there was none. `Ctx::drain_jobs` runs all of them, so tasks that always leave
@@ -147,7 +163,13 @@ fn run_job(ctx: &Ctx) -> bool {
     result != 0
 }
 
-fn run(source: &str, inbox: &mpsc::Receiver<String>, tell: impl Fn(What) + 'static, calls: Arc<AtomicUsize>, stopped: Arc<AtomicBool>) -> Result<(), String> {
+fn run(
+    source: &str,
+    inbox: &mpsc::Receiver<String>,
+    tell: impl Fn(What) + 'static,
+    calls: Arc<AtomicUsize>,
+    stopped: Arc<AtomicBool>,
+) -> Result<(), String> {
     let text = |error: rquickjs::Error| error.to_string();
     let runtime = Runtime::new().map_err(text)?;
     runtime.set_memory_limit(MEMORY);
@@ -158,7 +180,11 @@ fn run(source: &str, inbox: &mpsc::Receiver<String>, tell: impl Fn(What) + 'stat
     let context = Context::full(&runtime).map_err(text)?;
 
     let post = move |message: String| {
-        let Some(message) = Some(message).filter(|message| message.len() <= MAX_MESSAGE).and_then(|text| serde_json::from_str::<Value>(&text).ok()) else { return };
+        let Some(message) =
+            Some(message).filter(|message| message.len() <= MAX_MESSAGE).and_then(|text| serde_json::from_str::<Value>(&text).ok())
+        else {
+            return;
+        };
         let (Some(call), Some(method)) = (message["id"].as_u64(), message["method"].as_str()) else { return };
         // A call too many never gets an answer.
         if calls.fetch_add(1, Ordering::Relaxed) >= MAX_CALLS {
@@ -187,7 +213,11 @@ fn run(source: &str, inbox: &mpsc::Receiver<String>, tell: impl Fn(What) + 'stat
                 return Ok(());
             }
         }
-        Err(t("The extension was stopped, because it worked too long without a break", "Rozszerzenie zatrzymano, bo zbyt długo pracowało bez przerwy").to_string())
+        Err(t(
+            "The extension was stopped, because it worked too long without a break",
+            "Rozszerzenie zatrzymano, bo zbyt długo pracowało bez przerwy",
+        )
+        .to_string())
     };
     work()?;
     // Ends when the app lets go of the extension.

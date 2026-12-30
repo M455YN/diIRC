@@ -42,7 +42,8 @@ struct State {
 
 impl State {
     fn load(dir: &Path, shared: &Path) -> Self {
-        let mut state: Self = std::fs::read_to_string(dir.join(FILE)).ok().and_then(|json| serde_json::from_str(&json).ok()).unwrap_or_default();
+        let mut state: Self =
+            std::fs::read_to_string(dir.join(FILE)).ok().and_then(|json| serde_json::from_str(&json).ok()).unwrap_or_default();
         if !shared.join(TO_TAURI).exists() {
             state.base = state.sent.take().or(state.base);
         }
@@ -108,7 +109,8 @@ fn apply(root: &Path, import: &Import) -> io::Result<BTreeSet<String>> {
     let incoming = import.all_servers();
     for (server, _) in &incoming {
         let place = old.iter().position(|other| other.id == server.id);
-        let place = place.or_else(|| old.iter().position(|other| other.luna_logs.as_ref() == Some(&server.id) || transfer::is_same(other, server)));
+        let place =
+            place.or_else(|| old.iter().position(|other| other.luna_logs.as_ref() == Some(&server.id) || transfer::is_same(other, server)));
         let mut server = server.clone();
         if let Some(old) = place.map(|place| old.remove(place)) {
             if old.id != server.id {
@@ -121,7 +123,8 @@ fn apply(root: &Path, import: &Import) -> io::Result<BTreeSet<String>> {
             server.logo = server.logo.or(old.logo.filter(|_| import.has_picture(&server.id)));
         }
         let private = personal["private"][&server.id].as_array().into_iter().flatten().filter_map(Value::as_str);
-        server.private = private.filter(|nick| !nick.is_empty() && !is_channel(nick) && !nick.contains(char::is_whitespace)).map(String::from).collect();
+        server.private =
+            private.filter(|nick| !nick.is_empty() && !is_channel(nick) && !nick.contains(char::is_whitespace)).map(String::from).collect();
         new.push(server);
     }
     // One that the Tauri client knew and does not have any more was removed there.
@@ -132,7 +135,8 @@ fn apply(root: &Path, import: &Import) -> io::Result<BTreeSet<String>> {
     let mut trusted = BTreeSet::new();
     let mut rules = alerts.own(&Scope::All);
     if import.apply(&mut client, &mut rules, &mut trusted) {
-        let texts = |value: &Value| value.as_array().map(|list| list.iter().filter_map(Value::as_str).map(String::from).collect::<Vec<_>>());
+        let texts =
+            |value: &Value| value.as_array().map(|list| list.iter().filter_map(Value::as_str).map(String::from).collect::<Vec<_>>());
         client.words = texts(&personal["highlightWords"]).unwrap_or(client.words);
         client.ignored = texts(&personal["ignoredUsers"]).unwrap_or(client.ignored);
         servers::save_client(&dir, &client)?;
@@ -148,7 +152,8 @@ fn apply(root: &Path, import: &Import) -> io::Result<BTreeSet<String>> {
     }
 
     let (kept, _) = bookmarks::load(&dir);
-    let mut list: Vec<Bookmark> = personal["bookmarks"].as_array().into_iter().flatten().filter_map(|one| serde_json::from_value(one.clone()).ok()).collect();
+    let mut list: Vec<Bookmark> =
+        personal["bookmarks"].as_array().into_iter().flatten().filter_map(|one| serde_json::from_value(one.clone()).ok()).collect();
     let is_new = |one: &Bookmark| base["bookmarks"].get(one.key()).is_none() && !list.iter().any(|other| other.key() == one.key());
     let own: Vec<Bookmark> = kept.into_iter().filter(is_new).collect();
     list.splice(0..0, own);
@@ -163,7 +168,11 @@ fn apply(root: &Path, import: &Import) -> io::Result<BTreeSet<String>> {
     servers::write(&dir, reactions::FILE, &serde_json::to_vec(&Reactions::from_map(&all))?)?;
 
     let mut memory = read(luna::FILE).filter(Value::is_object).unwrap_or(json!({}));
-    let pictures = personal["avatars"].as_object().into_iter().flatten().filter(|(_, face)| face.as_str().is_some_and(|face| face.starts_with("data:image/") && face.len() <= luna::MAX_FACE));
+    let pictures = personal["avatars"]
+        .as_object()
+        .into_iter()
+        .flatten()
+        .filter(|(_, face)| face.as_str().is_some_and(|face| face.starts_with("data:image/") && face.len() <= luna::MAX_FACE));
     memory["own"] = pictures.map(|(id, face)| (id.clone(), face.clone())).collect::<Map<_, _>>().into();
     servers::write(&dir, luna::FILE, &serde_json::to_vec(&memory)?)?;
     // Last, so that a crash before this only means that the file is read again.
@@ -207,7 +216,8 @@ fn rename(root: &Path, old: &str, new: &str) -> io::Result<()> {
 /// What has to be added to `old`, changed in it, or removed (null) to get `new`.
 fn diff(old: &Value, new: &Value) -> Option<Value> {
     let (Value::Object(a), Value::Object(b)) = (old, new) else { return (old != new).then(|| new.clone()) };
-    let changed = b.iter().filter_map(|(key, value)| Some((key.clone(), a.get(key).map_or_else(|| Some(value.clone()), |old| diff(old, value))?)));
+    let changed =
+        b.iter().filter_map(|(key, value)| Some((key.clone(), a.get(key).map_or_else(|| Some(value.clone()), |old| diff(old, value))?)));
     let removed = a.keys().filter(|key| !b.contains_key(*key)).map(|key| (key.clone(), Value::Null));
     let changes: Map<_, _> = changed.chain(removed).collect();
     (!changes.is_empty()).then(|| changes.into())
@@ -240,7 +250,10 @@ impl App {
         let servers: Vec<_> = self.sessions.iter().map(|session| &session.server).collect();
         let export = Export {
             settings: Some((&self.client, self.alerts.own(&Scope::All), &self.trusted)),
-            servers: servers.iter().map(|server| (*server, self.alerts.own(&Scope::Server(server.id.clone())), server.channels.iter().collect())).collect(),
+            servers: servers
+                .iter()
+                .map(|server| (*server, self.alerts.own(&Scope::Server(server.id.clone())), server.channels.iter().collect()))
+                .collect(),
             passwords: true,
         };
         let mut export = export.to_value();
@@ -250,7 +263,8 @@ impl App {
             let Server { id, channels, private, connect, .. } = &session.server;
             file["channels"] = names(channels).into();
             file["private"] = names(private).into();
-            file["chatRules"] = self.alerts.chats(id).map(|(chat, rules)| (chat.to_string(), transfer::write_rules(&rules))).collect::<Map<_, _>>().into();
+            file["chatRules"] =
+                self.alerts.chats(id).map(|(chat, rules)| (chat.to_string(), transfer::write_rules(&rules))).collect::<Map<_, _>>().into();
             file["avatar"] = self.shared.memory.own.get(id).cloned().into();
             file["disconnected"] = (*connect && !session.wanted).into();
             all.insert(id.clone(), file);
@@ -321,7 +335,8 @@ impl App {
     pub fn keep_private(&mut self) {
         let mut changed = false;
         for session in &mut self.sessions {
-            let open = || session.model.buffers.iter().filter(|(key, _)| *key != SERVER && !is_channel(key)).map(|(_, buffer)| &buffer.name);
+            let open =
+                || session.model.buffers.iter().filter(|(key, _)| *key != SERVER && !is_channel(key)).map(|(_, buffer)| &buffer.name);
             if !open().eq(&session.server.private) {
                 session.server.private = open().cloned().collect();
                 changed = true;
@@ -397,12 +412,21 @@ mod tests {
         assert_eq!(ids, ["t1", "t2", "n2"]);
         assert!(app.sessions.iter().all(|session| !session.wanted), "they were disconnected");
         let server = &app.sessions[0].server;
-        assert_eq!((server.password.as_str(), server.startup.as_str(), &server.private), ("pw", "/join #k tajne", &vec!["Ala".to_string()]));
+        assert_eq!(
+            (server.password.as_str(), server.startup.as_str(), &server.private),
+            ("pw", "/join #k tajne", &vec!["Ala".to_string()])
+        );
         let texts: Vec<_> = app.sessions[0].model.buffers["ala"].lines.iter().map(|line| line.text.clone()).collect();
         assert_eq!(texts, ["stare", "nowsze", "z tauri"]);
-        assert_eq!((app.client.quit.as_str(), &app.client.ignored, &app.client.words), ("pa", &vec!["troll".into()], &vec!["luna".to_string()]));
+        assert_eq!(
+            (app.client.quit.as_str(), &app.client.ignored, &app.client.words),
+            ("pa", &vec!["troll".into()], &vec!["luna".to_string()])
+        );
         assert_eq!(app.alerts.own(&Scope::Chat("t1".into(), "#A".into())), Rules { sound: Some(false), ..Rules::default() });
-        assert_eq!(app.bookmarks.iter().map(|one| (one.server.as_str(), one.text.as_str())).collect::<Vec<_>>(), [("t1", "moje"), ("t1", "ich")]);
+        assert_eq!(
+            app.bookmarks.iter().map(|one| (one.server.as_str(), one.text.as_str())).collect::<Vec<_>>(),
+            [("t1", "moje"), ("t1", "ich")]
+        );
         assert_eq!(app.shared.reactions.to_map(), json!({ "t1|#a": { "bob|1f": { "👍": { "ala": true }, "❤️": { "me": true } } } }));
 
         // Nothing changed here, so the other client is told nothing: also not that it has no picture of the server.
@@ -450,7 +474,10 @@ mod tests {
     fn a_server_that_both_had_gets_one_history_on_the_way_back_too() {
         let root = std::env::temp_dir().join(format!("luna-same-{}", servers::new_id()));
         let shared = root.join(SHARED);
-        write(root.join("luna-native/servers.json"), r##"[{"id":"n1","host":"h","port":1,"nick":"me","connect":false,"channels":["#a"]}]"##);
+        write(
+            root.join("luna-native/servers.json"),
+            r##"[{"id":"n1","host":"h","port":1,"nick":"me","connect":false,"channels":["#a"]}]"##,
+        );
         write(shared.join("logs/n1/#a.log"), "[2026-12-29 10:00:01] <ala> z natywnej\n");
         write(shared.join("logs/t1/#a.log"), "[2026-12-29 10:00:02] <me> z tauri\n");
         let mut app = App::load(root.clone());
@@ -477,7 +504,10 @@ mod tests {
     #[test]
     fn without_the_other_client_nothing_is_left_for_it() {
         let root = std::env::temp_dir().join(format!("luna-alone-{}", servers::new_id()));
-        write(root.join("luna-native/servers.json"), r##"[{"id":"n1","host":"h","port":1,"nick":"me","connect":false,"channels":["#a"]}]"##);
+        write(
+            root.join("luna-native/servers.json"),
+            r##"[{"id":"n1","host":"h","port":1,"nick":"me","connect":false,"channels":["#a"]}]"##,
+        );
         let mut app = App::load(root.clone());
         app.hand_over(false).unwrap();
         assert!(!root.join(SHARED).join(TO_TAURI).exists());

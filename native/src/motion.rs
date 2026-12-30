@@ -12,7 +12,10 @@ use iced::advanced::widget::{tree, Operation, Tree};
 use iced::advanced::{layout, mouse, overlay, renderer, svg, Clipboard, Layout, Renderer as _, Shell, Widget};
 use iced::animation::Easing;
 use iced::widget::button::{primary, Button as Raw};
-use iced::{border, touch, window, Animation, Background, Border, Color, Element, Event, Length, Padding, Rectangle, Renderer, Shadow, Size, Theme, Vector};
+use iced::{
+    border, touch, window, Animation, Background, Border, Color, Element, Event, Length, Padding, Rectangle, Renderer, Shadow, Size, Theme,
+    Vector,
+};
 
 pub use iced::widget::button::{Status, Style};
 
@@ -96,17 +99,32 @@ fn background(from: Option<Background>, to: Option<Background>, part: f32) -> Op
         (Some(Background::Color(from)), Some(Background::Color(to))) => Some(color(from, to, part).into()),
         (None, Some(Background::Color(to))) if part > 0.0 => Some(color(clear(to), to, part).into()),
         (Some(Background::Color(from)), None) if part < 1.0 => Some(color(from, clear(from), part).into()),
-        _ => if part > 0.0 { to } else { from },
+        _ => {
+            if part > 0.0 {
+                to
+            } else {
+                from
+            }
+        }
     }
 }
 
 fn mix(from: Style, to: Style, part: f32) -> Style {
     let radius = |of: fn(border::Radius) -> f32| between(of(from.border.radius), of(to.border.radius), part);
-    let radius = border::Radius { top_left: radius(|r| r.top_left), top_right: radius(|r| r.top_right), bottom_right: radius(|r| r.bottom_right), bottom_left: radius(|r| r.bottom_left) };
+    let radius = border::Radius {
+        top_left: radius(|r| r.top_left),
+        top_right: radius(|r| r.top_right),
+        bottom_right: radius(|r| r.bottom_right),
+        bottom_left: radius(|r| r.bottom_left),
+    };
     Style {
         background: background(from.background, to.background, part),
         text_color: color(from.text_color, to.text_color, part),
-        border: Border { color: color(from.border.color, to.border.color, part), width: between(from.border.width, to.border.width, part), radius },
+        border: Border {
+            color: color(from.border.color, to.border.color, part),
+            width: between(from.border.width, to.border.width, part),
+            radius,
+        },
         ..to
     }
 }
@@ -201,10 +219,20 @@ struct Moving<'a, Message> {
 }
 
 impl<Message> Widget<Message, Theme, Renderer> for Moving<'_, Message> {
-    fn draw(&self, tree: &Tree, renderer: &mut Renderer, theme: &Theme, style: &renderer::Style, layout: Layout<'_>, cursor: mouse::Cursor, viewport: &Rectangle) {
+    fn draw(
+        &self,
+        tree: &Tree,
+        renderer: &mut Renderer,
+        theme: &Theme,
+        style: &renderer::Style,
+        layout: Layout<'_>,
+        cursor: mouse::Cursor,
+        viewport: &Rectangle,
+    ) {
         let part = tree.state.downcast_ref::<Move>().part();
         let bounds = layout.bounds();
-        let draw = |renderer: &mut Renderer| self.content.as_widget().draw(&tree.children[0], renderer, theme, style, layout, cursor, viewport);
+        let draw =
+            |renderer: &mut Renderer| self.content.as_widget().draw(&tree.children[0], renderer, theme, style, layout, cursor, viewport);
         match &self.kind {
             Kind::Light { look, can_press, style } => {
                 style.set(match (can_press, part) {
@@ -250,7 +278,17 @@ impl<Message> Widget<Message, Theme, Renderer> for Moving<'_, Message> {
         tree::State::new(Move::new(false))
     }
 
-    fn update(&mut self, tree: &mut Tree, event: &Event, layout: Layout<'_>, cursor: mouse::Cursor, renderer: &Renderer, clipboard: &mut dyn Clipboard, shell: &mut Shell<'_, Message>, viewport: &Rectangle) {
+    fn update(
+        &mut self,
+        tree: &mut Tree,
+        event: &Event,
+        layout: Layout<'_>,
+        cursor: mouse::Cursor,
+        renderer: &Renderer,
+        clipboard: &mut dyn Clipboard,
+        shell: &mut Shell<'_, Message>,
+        viewport: &Rectangle,
+    ) {
         self.content.as_widget_mut().update(&mut tree.children[0], event, layout, cursor, renderer, clipboard, shell, viewport);
         let is_on = match &self.kind {
             Kind::Light { can_press, .. } => *can_press && cursor.is_over(layout.bounds()),
@@ -285,11 +323,25 @@ impl<Message> Widget<Message, Theme, Renderer> for Moving<'_, Message> {
         self.content.as_widget_mut().operate(&mut tree.children[0], layout, renderer, operation);
     }
 
-    fn mouse_interaction(&self, tree: &Tree, layout: Layout<'_>, cursor: mouse::Cursor, viewport: &Rectangle, renderer: &Renderer) -> mouse::Interaction {
+    fn mouse_interaction(
+        &self,
+        tree: &Tree,
+        layout: Layout<'_>,
+        cursor: mouse::Cursor,
+        viewport: &Rectangle,
+        renderer: &Renderer,
+    ) -> mouse::Interaction {
         self.content.as_widget().mouse_interaction(&tree.children[0], layout, cursor, viewport, renderer)
     }
 
-    fn overlay<'b>(&'b mut self, tree: &'b mut Tree, layout: Layout<'b>, renderer: &Renderer, viewport: &Rectangle, translation: Vector) -> Option<overlay::Element<'b, Message, Theme, Renderer>> {
+    fn overlay<'b>(
+        &'b mut self,
+        tree: &'b mut Tree,
+        layout: Layout<'b>,
+        renderer: &Renderer,
+        viewport: &Rectangle,
+        translation: Vector,
+    ) -> Option<overlay::Element<'b, Message, Theme, Renderer>> {
         self.content.as_widget_mut().overlay(&mut tree.children[0], layout, renderer, viewport, translation)
     }
 }
@@ -339,9 +391,22 @@ impl<Message, F: Fn(bool) -> Message> Widget<Message, Theme, Renderer> for Switc
         layout::Node::new(SWITCH)
     }
 
-    fn update(&mut self, tree: &mut Tree, event: &Event, layout: Layout<'_>, cursor: mouse::Cursor, _: &Renderer, _: &mut dyn Clipboard, shell: &mut Shell<'_, Message>, _: &Rectangle) {
+    fn update(
+        &mut self,
+        tree: &mut Tree,
+        event: &Event,
+        layout: Layout<'_>,
+        cursor: mouse::Cursor,
+        _: &Renderer,
+        _: &mut dyn Clipboard,
+        shell: &mut Shell<'_, Message>,
+        _: &Rectangle,
+    ) {
         let slide = tree.state.downcast_mut::<Slide>();
-        let is_press = matches!(event, Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)) | Event::Touch(touch::Event::FingerPressed { .. }));
+        let is_press = matches!(
+            event,
+            Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)) | Event::Touch(touch::Event::FingerPressed { .. })
+        );
         let at_once = !slide.clicked;
         if self.value != slide.knob.raw.value() {
             slide.clicked = false;
@@ -357,19 +422,39 @@ impl<Message, F: Fn(bool) -> Message> Widget<Message, Theme, Renderer> for Switc
     }
 
     fn mouse_interaction(&self, _: &Tree, layout: Layout<'_>, cursor: mouse::Cursor, _: &Rectangle, _: &Renderer) -> mouse::Interaction {
-        if cursor.is_over(layout.bounds()) { mouse::Interaction::Pointer } else { mouse::Interaction::None }
+        if cursor.is_over(layout.bounds()) {
+            mouse::Interaction::Pointer
+        } else {
+            mouse::Interaction::None
+        }
     }
 
-    fn draw(&self, tree: &Tree, renderer: &mut Renderer, _: &Theme, _: &renderer::Style, layout: Layout<'_>, _: mouse::Cursor, _: &Rectangle) {
+    fn draw(
+        &self,
+        tree: &Tree,
+        renderer: &mut Renderer,
+        _: &Theme,
+        _: &renderer::Style,
+        layout: Layout<'_>,
+        _: mouse::Cursor,
+        _: &Rectangle,
+    ) {
         let part = tree.state.downcast_ref::<Slide>().knob.part();
         let bounds = layout.bounds();
-        let quad = |bounds: Rectangle, border: Border| renderer::Quad { bounds, border: border.rounded(bounds.height / 2.0), ..renderer::Quad::default() };
+        let quad = |bounds: Rectangle, border: Border| renderer::Quad {
+            bounds,
+            border: border.rounded(bounds.height / 2.0),
+            ..renderer::Quad::default()
+        };
         let frame = Border::default().width(1).color(color(self.off.frame, self.on.frame, part));
         renderer.fill_quad(quad(bounds, frame), color(self.off.back, self.on.back, part));
         let gap = (0.2 * bounds.height).round();
         let size = bounds.height - 2.0 * gap;
         let left = between(bounds.x + gap, bounds.x + bounds.width - gap - size, part);
-        renderer.fill_quad(quad(Rectangle { x: left, y: bounds.y + gap, width: size, height: size }, Border::default()), color(self.off.knob, self.on.knob, part));
+        renderer.fill_quad(
+            quad(Rectangle { x: left, y: bounds.y + gap, width: size, height: size }, Border::default()),
+            color(self.off.knob, self.on.knob, part),
+        );
     }
 }
 
@@ -419,10 +504,21 @@ impl<Message> Widget<Message, Theme, Renderer> for Turning {
         layout::Node::new(Size::new(self.size, self.size))
     }
 
-    fn update(&mut self, tree: &mut Tree, event: &Event, _: Layout<'_>, _: mouse::Cursor, _: &Renderer, _: &mut dyn Clipboard, shell: &mut Shell<'_, Message>, _: &Rectangle) {
+    fn update(
+        &mut self,
+        tree: &mut Tree,
+        event: &Event,
+        _: Layout<'_>,
+        _: mouse::Cursor,
+        _: &Renderer,
+        _: &mut dyn Clipboard,
+        shell: &mut Shell<'_, Message>,
+        _: &Rectangle,
+    ) {
         let Event::Window(window::Event::RedrawRequested(now)) = event else { return };
         let length = TURN / TURN_STEPS;
-        let step = self.since.map_or(TURN_STEPS, |since| (now.saturating_duration_since(since).as_secs_f32() / length.as_secs_f32()) as u32);
+        let step =
+            self.since.map_or(TURN_STEPS, |since| (now.saturating_duration_since(since).as_secs_f32() / length.as_secs_f32()) as u32);
         let is_turning = step < TURN_STEPS && is_wanted();
         *tree.state.downcast_mut::<u32>() = if is_turning { step } else { 0 };
         if is_turning {
@@ -430,7 +526,16 @@ impl<Message> Widget<Message, Theme, Renderer> for Turning {
         }
     }
 
-    fn draw(&self, tree: &Tree, renderer: &mut Renderer, _: &Theme, _: &renderer::Style, layout: Layout<'_>, _: mouse::Cursor, _: &Rectangle) {
+    fn draw(
+        &self,
+        tree: &Tree,
+        renderer: &mut Renderer,
+        _: &Theme,
+        _: &renderer::Style,
+        layout: Layout<'_>,
+        _: mouse::Cursor,
+        _: &Rectangle,
+    ) {
         let image = svg::Svg::new(turned(self.image, *tree.state.downcast_ref::<u32>())).color(self.color);
         renderer.draw_svg(image, layout.bounds(), layout.bounds());
     }
@@ -443,7 +548,12 @@ mod tests {
     #[test]
     fn looks_change_gradually_and_end_exactly() {
         let off = Style { background: None, border: border::rounded(24), text_color: Color::BLACK, ..Style::default() };
-        let on = Style { background: Some(Color::from_rgba(1.0, 0.0, 0.0, 0.4).into()), border: border::rounded(16).width(2), text_color: Color::WHITE, ..Style::default() };
+        let on = Style {
+            background: Some(Color::from_rgba(1.0, 0.0, 0.0, 0.4).into()),
+            border: border::rounded(16).width(2),
+            text_color: Color::WHITE,
+            ..Style::default()
+        };
         let half = mix(off, on, 0.5);
         assert_eq!(half.background, Some(Color::from_rgba(1.0, 0.0, 0.0, 0.2).into()), "from the same colour, not from black");
         assert_eq!((half.border.radius, half.border.width, half.text_color), (20.into(), 1.0, Color::from_rgb(0.5, 0.5, 0.5)));
@@ -453,7 +563,10 @@ mod tests {
     #[test]
     fn an_icon_is_turned_inside_of_its_image() {
         let svg::Data::Bytes(bytes) = turned(b"<!-- a > b --><svg width=\"24\"><path/></svg>\n", 10).data().clone() else { panic!() };
-        assert_eq!(std::str::from_utf8(&bytes).unwrap(), "<!-- a > b --><svg width=\"24\"><g transform=\"rotate(120 12 12)\"><path/></g></svg>");
+        assert_eq!(
+            std::str::from_utf8(&bytes).unwrap(),
+            "<!-- a > b --><svg width=\"24\"><g transform=\"rotate(120 12 12)\"><path/></g></svg>"
+        );
     }
 
     #[test]

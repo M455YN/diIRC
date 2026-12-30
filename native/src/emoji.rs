@@ -59,6 +59,9 @@ mod tests {
         assert!(search(" ", 8).is_empty() && search("brak takiego", 8).is_empty());
 
         assert_eq!(unfinished("ala :smi"), Some((4, "smi")));
-        assert_eq!((unfinished(":s"), unfinished("http://a"), unfinished("12:30"), unfinished(":a b"), unfinished("")), (None, None, None, None, None));
+        assert_eq!(
+            (unfinished(":s"), unfinished("http://a"), unfinished("12:30"), unfinished(":a b"), unfinished("")),
+            (None, None, None, None, None)
+        );
     }
 }

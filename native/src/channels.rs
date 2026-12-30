@@ -72,7 +72,9 @@ impl List {
     fn sort(&mut self) {
         let filter = self.filter.trim().to_lowercase();
         let min = self.min_users.parse().unwrap_or(0);
-        let fits = |channel: &Listed| channel.users >= min && (channel.name.to_lowercase().contains(&filter) || channel.topic.to_lowercase().contains(&filter));
+        let fits = |channel: &Listed| {
+            channel.users >= min && (channel.name.to_lowercase().contains(&filter) || channel.topic.to_lowercase().contains(&filter))
+        };
         let mut visible: Vec<_> = (0..self.channels.len()).filter(|index| fits(&self.channels[*index])).collect();
         visible.sort_by_key(|index| (std::cmp::Reverse(self.channels[*index].users), self.channels[*index].name.to_lowercase()));
         self.visible = visible;
@@ -259,10 +261,20 @@ impl App {
                 }
                 // It would be cut there, and taken for two.
                 if key.contains([' ', ',']) || key.starts_with(':') {
-                    window.error = Some(t("A password cannot have spaces or commas, or begin with a colon.", "Hasło nie może mieć spacji ani przecinków ani zaczynać się od dwukropka.").into());
+                    window.error = Some(
+                        t(
+                            "A password cannot have spaces or commas, or begin with a colon.",
+                            "Hasło nie może mieć spacji ani przecinków ani zaczynać się od dwukropka.",
+                        )
+                        .into(),
+                    );
                     return Task::none();
                 }
-                window.waiting = if matches!(kind, Kind::Password) { session.join(&channel, Some(key)) } else { session.send_mode(&channel, &["+k", key]) };
+                window.waiting = if matches!(kind, Kind::Password) {
+                    session.join(&channel, Some(key))
+                } else {
+                    session.send_mode(&channel, &["+k", key])
+                };
                 window.error = if window.waiting { None } else { lost() };
             }
             (Do::RemoveKey, Kind::Settings { .. }) => {
@@ -291,7 +303,8 @@ impl App {
             (Do::Invite, Kind::Settings { invitee, .. }) => {
                 let nick = invitee.trim();
                 if !nick.is_empty() && !nick.contains(char::is_whitespace) {
-                    window.waiting = session.sender.as_ref().is_some_and(|sender| sender.send(Command::INVITE(nick.into(), channel)).is_ok());
+                    window.waiting =
+                        session.sender.as_ref().is_some_and(|sender| sender.send(Command::INVITE(nick.into(), channel)).is_ok());
                     window.error = if window.waiting { None } else { lost() };
                 }
             }
@@ -346,7 +359,11 @@ impl App {
                     session.server.set_key(name, key.as_deref());
                 }
                 session.model.open(name);
-                if self.channel.as_ref().is_some_and(|window| matches!(window.kind, Kind::Password | Kind::Refused) && window.is_about(session, name)) {
+                if self
+                    .channel
+                    .as_ref()
+                    .is_some_and(|window| matches!(window.kind, Kind::Password | Kind::Refused) && window.is_about(session, name))
+                {
                     self.channel = None;
                 }
                 if is_new {
@@ -357,7 +374,11 @@ impl App {
                 }
             }
             Command::TOPIC(name, _) if own => {
-                if self.channel.as_ref().is_some_and(|window| matches!(window.kind, Kind::Topic) && window.waiting && window.is_about(session, name)) {
+                if self
+                    .channel
+                    .as_ref()
+                    .is_some_and(|window| matches!(window.kind, Kind::Topic) && window.waiting && window.is_about(session, name))
+                {
                     self.channel = None;
                 }
             }
@@ -422,7 +443,11 @@ impl App {
             let needs_key = code == Response::ERR_BADCHANNELKEY as u16;
             if needs_key || asked.is_some() {
                 let is_wrong = needs_key && (asked.flatten().is_some() || session.server.key(name).is_some());
-                let error = if is_wrong { Some(t("Incorrect password.", "Nieprawidłowe hasło.").into()) } else { Some(reason()).filter(|_| !needs_key) };
+                let error = if is_wrong {
+                    Some(t("Incorrect password.", "Nieprawidłowe hasło.").into())
+                } else {
+                    Some(reason()).filter(|_| !needs_key)
+                };
                 // It is not one of our channels yet, so nothing has to be remembered.
                 if !session.model.buffers.contains_key(&name.to_lowercase()) {
                     session.temporary.retain(|other| needs_key || !other.eq_ignore_ascii_case(name));
@@ -435,7 +460,14 @@ impl App {
                     _ if is_covered => return Task::none(),
                     window => {
                         let kind = if needs_key { Kind::Password } else { Kind::Refused };
-                        *window = Some(Window { server: session.server.id.clone(), channel: name.clone(), kind, text: String::new(), waiting: false, error });
+                        *window = Some(Window {
+                            server: session.server.id.clone(),
+                            channel: name.clone(),
+                            kind,
+                            text: String::new(),
+                            waiting: false,
+                            error,
+                        });
                     }
                 }
                 return operation::focus(FIELD_ID);
@@ -450,7 +482,11 @@ impl App {
         if is_waiting {
             window.waiting = false;
             window.error = Some(match code {
-                472 => format!("{}: {}", t("The server does not know this mode", "Serwer nie zna tego trybu"), args.get(1).map_or("", String::as_str)),
+                472 => format!(
+                    "{}: {}",
+                    t("The server does not know this mode", "Serwer nie zna tego trybu"),
+                    args.get(1).map_or("", String::as_str)
+                ),
                 482 => t("You are not an operator of this channel.", "Nie jesteś operatorem tego kanału.").into(),
                 _ => reason(),
             });
@@ -486,7 +522,11 @@ mod tests {
     fn hear(app: &mut App, lines: &[&str]) {
         for line in lines {
             let message = Box::new(format!("{line}\r\n").parse().unwrap());
-            let _ = app.update(Message::Connection(vec![Update { server_id: "s".into(), attempt: app.attempts, event: Event::Received(message) }]));
+            let _ = app.update(Message::Connection(vec![Update {
+                server_id: "s".into(),
+                attempt: app.attempts,
+                event: Event::Received(message),
+            }]));
         }
     }
 
@@ -508,7 +548,21 @@ mod tests {
         // An older question is still being answered.
         app.sessions[0].lists = 2;
         hear(&mut app, &[":me!u@h JOIN #tajny", ":s 353 me @ #tajny :@me", ":me!u@h JOIN #pryw", ":me!u@h MODE #pryw +p"]);
-        hear(&mut app, &[":s 322 me #old 9 :x", ":s 323 me :End", ":s 321 me Channel :Users", ":s 322 me #b 2 :O \u{2}kotach", ":s 322 me #a 7 :", ":s 322 me #c 2 :psy", ":s 322 me #Tajny 9 :x", ":s 322 me #pryw 9 :x", ":s 322 me * 4 :", ":s 323 me :End"]);
+        hear(
+            &mut app,
+            &[
+                ":s 322 me #old 9 :x",
+                ":s 323 me :End",
+                ":s 321 me Channel :Users",
+                ":s 322 me #b 2 :O \u{2}kotach",
+                ":s 322 me #a 7 :",
+                ":s 322 me #c 2 :psy",
+                ":s 322 me #Tajny 9 :x",
+                ":s 322 me #pryw 9 :x",
+                ":s 322 me * 4 :",
+                ":s 323 me :End",
+            ],
+        );
         let shown = |app: &App| match &app.channel.as_ref().unwrap().kind {
             Kind::List(list) => list.visible.iter().map(|index| list.channels[*index].name.clone()).collect::<Vec<_>>().join(" "),
             _ => String::new(),
@@ -562,7 +616,10 @@ mod tests {
         app.sessions[0].temporary.push("#t".into());
         app.sessions[0].joins.insert("#t".into(), Some("x".into()));
         hear(&mut app, &[":me!u@h JOIN #t"]);
-        assert_eq!((app.sessions[0].server.channels.len(), app.sessions[0].server.startup.as_str(), app.sessions[0].joined().count()), (1, "", 2));
+        assert_eq!(
+            (app.sessions[0].server.channels.len(), app.sessions[0].server.startup.as_str(), app.sessions[0].joined().count()),
+            (1, "", 2)
+        );
         let _ = app.update(Message::Channel(Do::Keep("#t".into())));
         assert_eq!((app.sessions[0].server.channels.join(" ").as_str(), app.sessions[0].is_temporary("#t")), ("#a #t", false));
         std::fs::remove_dir_all(root).unwrap();

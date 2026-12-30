@@ -6,8 +6,8 @@ use serde_json::Value;
 use super::form::{beside, small, tabbed};
 use super::*;
 use crate::extensions::{self, network, store, Dialog, Field, Kind as SettingKind, Manifest, Text, FIELD_ID};
-pub use crate::features::{Do, Tab};
 use crate::features::Forward;
+pub use crate::features::{Do, Tab};
 
 pub const TITLE: Both = Both("Luna features", "Funkcje Luna");
 const TABS: [(Tab, Both, &[u8]); 4] = [
@@ -42,7 +42,13 @@ pub(super) fn problem<'a>(error: &'a str) -> Element<'a, Message> {
     text(error).size(12).color(ROSE).wrapping(WRAP).into()
 }
 
-fn option<'a>(image: &'static [u8], label: &'a str, about: &'a str, value: bool, message: impl Fn(bool) -> Message + 'a) -> Element<'a, Message> {
+fn option<'a>(
+    image: &'static [u8],
+    label: &'a str,
+    about: &'a str,
+    value: bool,
+    message: impl Fn(bool) -> Message + 'a,
+) -> Element<'a, Message> {
     let texts = column![text(label).font(SEMIBOLD).color(colors().strong).wrapping(WRAP), small(about)].spacing(2).width(Fill);
     setting(row![icon(image, 16.0, INDIGO), texts, toggle(value, message)].spacing(12).align_y(Center)).into()
 }
@@ -54,7 +60,9 @@ impl App {
             "Features specific to Luna: what Lunas send to each other (none of it shows up in a channel), and extensions.",
             "Funkcje właściwe dla Luny: co Luny wysyłają do siebie (na kanale nic z tego nie widać) oraz rozszerzenia.",
         ));
-        let top = container(column![title, about.color(colors().muted).wrapping(WRAP)].spacing(4).align_x(Center)).center_x(Fill).padding(padding::all(24).bottom(20));
+        let top = container(column![title, about.color(colors().muted).wrapping(WRAP)].spacing(4).align_x(Center))
+            .center_x(Fill)
+            .padding(padding::all(24).bottom(20));
         let close = button(icon(X, 16.0, colors().muted)).padding(6).style(flat(None, 6.0)).on_press(Message::Cancel);
         let top = stack![top, container(close).align_right(Fill).padding(12)];
         let peers: usize = self.sessions.iter().map(|session| session.luna.peers.len()).sum();
@@ -110,18 +118,33 @@ impl App {
         }
         content = content.push(heading(t("Avatars per server", "Awatary na serwerach")));
         if !client.announce {
-            let warning = t("Turn on announcing above, otherwise nobody can find out who is a Luna.", "Włącz powyżej ogłaszanie, inaczej nikt nie dowie się, kto jest Luną.");
+            let warning = t(
+                "Turn on announcing above, otherwise nobody can find out who is a Luna.",
+                "Włącz powyżej ogłaszanie, inaczej nikt nie dowie się, kto jest Luną.",
+            );
             content = content.push(text(warning).size(12).color(colors().warning).wrapping(WRAP));
         }
         for session in &self.sessions {
             let server = &session.server;
             let id = &server.id;
-            let texts = column![heading(server.title()), small(t("Show avatars of Lunas on this server and share yours.", "Pokazuj awatary Lun na tym serwerze i udostępniaj swój."))].spacing(2).width(Fill);
-            let mut card = column![row![texts, toggle(server.avatars, move |on| act(Do::ServerAvatars(id.clone(), on)))].spacing(12).align_y(Center)].spacing(12);
+            let texts = column![
+                heading(server.title()),
+                small(t(
+                    "Show avatars of Lunas on this server and share yours.",
+                    "Pokazuj awatary Lun na tym serwerze i udostępniaj swój."
+                ))
+            ]
+            .spacing(2)
+            .width(Fill);
+            let mut card =
+                column![row![texts, toggle(server.avatars, move |on| act(Do::ServerAvatars(id.clone(), on)))].spacing(12).align_y(Center)]
+                    .spacing(12);
             if server.avatars {
                 let choose = tool(IMAGE_PLUS, t("Choose image", "Wybierz obrazek"), Some(act(Do::ChooseFace(id.clone()))));
                 let remove = session.own_face.is_some().then(|| tool(TRASH, t("Remove", "Usuń"), Some(act(Do::RemoveFace(id.clone())))));
-                card = card.push(row![avatar(&session.model.nick, 48.0, session.own_face.as_ref()), choose].push(remove).spacing(10).align_y(Center));
+                card = card.push(
+                    row![avatar(&session.model.nick, 48.0, session.own_face.as_ref()), choose].push(remove).spacing(10).align_y(Center),
+                );
             }
             content = content.push(setting(card));
         }
@@ -145,10 +168,14 @@ impl App {
                         "avatar" => t("avatars", "awatary"),
                         other => other,
                     };
-                    container(text(label).size(11).color(colors().link)).padding([2, 6]).style(|_| container::background(INDIGO.scale_alpha(0.15)).border(border::rounded(4))).into()
+                    container(text(label).size(11).color(colors().link))
+                        .padding([2, 6])
+                        .style(|_| container::background(INDIGO.scale_alpha(0.15)).border(border::rounded(4)))
+                        .into()
                 });
                 let texts = column![heading(&peer.nick), text(place).size(12).color(colors().muted)].spacing(2).width(Fill);
-                let entry = row![avatar(&peer.nick, 32.0, session.face(&peer.nick)), texts, row(chips).spacing(4)].spacing(12).align_y(Center);
+                let entry =
+                    row![avatar(&peer.nick, 32.0, session.face(&peer.nick)), texts, row(chips).spacing(4)].spacing(12).align_y(Center);
                 content = content.push(setting(entry).padding([8, 12]));
             }
         }
@@ -163,7 +190,12 @@ impl App {
     }
 
     fn luna_log(&self) -> Element<'_, Message> {
-        let name = |id: &str| self.sessions.iter().find(|session| session.server.id == id).map_or(id.to_string(), |session| session.server.title().to_string());
+        let name = |id: &str| {
+            self.sessions
+                .iter()
+                .find(|session| session.server.id == id)
+                .map_or(id.to_string(), |session| session.server.title().to_string())
+        };
         let lines = self.shared.log.iter().map(|entry| {
             let (time, line) = entry.show(false);
             let server = if self.sessions.len() > 1 { format!("[{}] ", name(&entry.server)) } else { String::new() };
@@ -172,7 +204,8 @@ impl App {
             row![text(time).size(11).font(Font::MONOSPACE).color(color!(0x71717a)), line].spacing(8).into()
         });
         let empty = self.shared.log.is_empty().then(|| {
-            let empty = t("Nothing yet. Hellos and avatar transfers appear here.", "Na razie nic. Tu pojawią się powitania i transfery awatarów.");
+            let empty =
+                t("Nothing yet. Hellos and avatar transfers appear here.", "Na razie nic. Tu pojawią się powitania i transfery awatarów.");
             container(text(empty).color(color!(0x71717a))).center_x(Fill).padding(16)
         });
         let list = scroll(column(lines).push(empty).spacing(4).padding(10).width(Fill)).anchor_bottom().height(Fill);
@@ -193,10 +226,21 @@ impl App {
             "A .js file that adds commands to Luna. It can't see your chats or passwords, and it only reaches the servers you approve when you install it.",
             "Plik .js, który dodaje do Luny komendy. Nie widzi Twoich czatów ani haseł i łączy się tylko z serwerami, które zatwierdzisz przy instalacji.",
         );
-        let mut content = column![small(intro), text(t("Only install extensions from a source you trust.", "Instaluj rozszerzenia tylko z zaufanego źródła.")).size(12).color(colors().warning)]
-            .push(all.error.as_deref().map(problem))
-            .spacing(12);
-        content = content.push(row![heading(t("Installed", "Zainstalowane")).width(Fill), tool(PLUS, t("Add from file…", "Dodaj z pliku…"), Some(ext(extensions::Do::Add)))].align_y(Center));
+        let mut content = column![
+            small(intro),
+            text(t("Only install extensions from a source you trust.", "Instaluj rozszerzenia tylko z zaufanego źródła."))
+                .size(12)
+                .color(colors().warning)
+        ]
+        .push(all.error.as_deref().map(problem))
+        .spacing(12);
+        content = content.push(
+            row![
+                heading(t("Installed", "Zainstalowane")).width(Fill),
+                tool(PLUS, t("Add from file…", "Dodaj z pliku…"), Some(ext(extensions::Do::Add)))
+            ]
+            .align_y(Center),
+        );
         if all.installed.is_empty() {
             content = content.push(small(t("No extensions installed.", "Brak zainstalowanych rozszerzeń.")));
         }
@@ -209,15 +253,27 @@ impl App {
     fn installed<'a>(&'a self, manifest: &'a Manifest) -> Element<'a, Message> {
         let all = &self.extensions;
         let id = &manifest.id;
-        let mut card = column![row![described(manifest), toggle(all.is_enabled(id), move |on| ext(extensions::Do::Enable(id.clone(), on)))].spacing(12).align_y(Center)].spacing(10);
+        let mut card =
+            column![row![described(manifest), toggle(all.is_enabled(id), move |on| ext(extensions::Do::Enable(id.clone(), on)))]
+                .spacing(12)
+                .align_y(Center)]
+            .spacing(10);
         card = card.push(all.problems.get(id).map(|error| problem(error)));
         for setting in &manifest.settings {
             let key = &setting.key;
             let label = if setting.label.is_empty() { key } else { &setting.label };
             let set = move |value: Value| ext(extensions::Do::Set(id.clone(), key.clone(), value.into()));
             card = card.push(match (setting.kind, all.value(id, setting)) {
-                (SettingKind::Text, value) => Element::from(column![small(label), field(&setting.placeholder, value.as_str().unwrap_or_default()).padding(8).on_input(move |text| set(text.into()))].spacing(4)),
-                (SettingKind::Boolean, value) => row![small(label).width(Fill), toggle(value == true, move |on| set(on.into()))].align_y(Center).into(),
+                (SettingKind::Text, value) => Element::from(
+                    column![
+                        small(label),
+                        field(&setting.placeholder, value.as_str().unwrap_or_default()).padding(8).on_input(move |text| set(text.into()))
+                    ]
+                    .spacing(4),
+                ),
+                (SettingKind::Boolean, value) => {
+                    row![small(label).width(Fill), toggle(value == true, move |on| set(on.into()))].align_y(Center).into()
+                }
             });
         }
         for host in all.trusted(id) {
@@ -228,7 +284,13 @@ impl App {
         card = card.push(if all.removing.as_ref() == Some(id) {
             let question = t("Remove the extension “{}”?", "Usunąć rozszerzenie „{}”?").replace("{}", &manifest.name);
             let no = tool(X, t("Cancel", "Anuluj"), Some(ext(extensions::Do::AskRemove(None))));
-            row![text(question).size(12).color(colors().body).wrapping(WRAP).width(Fill), no, tool(TRASH, t("Remove", "Usuń"), Some(ext(extensions::Do::Remove(id.clone()))))].spacing(8).align_y(Center)
+            row![
+                text(question).size(12).color(colors().body).wrapping(WRAP).width(Fill),
+                no,
+                tool(TRASH, t("Remove", "Usuń"), Some(ext(extensions::Do::Remove(id.clone()))))
+            ]
+            .spacing(8)
+            .align_y(Center)
         } else {
             row![space().width(Fill), tool(TRASH, t("Remove", "Usuń"), Some(ext(extensions::Do::AskRemove(Some(id.clone())))))]
         });
@@ -243,14 +305,28 @@ impl App {
         );
         let can_browse = !all.store().trim().is_empty() && !all.loading;
         let browse = can_browse.then(|| ext(extensions::Do::Browse));
-        let place = field(t("Folder or address", "Folder lub adres"), all.store()).padding(8).on_input(|place| ext(extensions::Do::Place(place))).on_submit_maybe(browse.clone());
+        let place = field(t("Folder or address", "Folder lub adres"), all.store())
+            .padding(8)
+            .on_input(|place| ext(extensions::Do::Place(place)))
+            .on_submit_maybe(browse.clone());
         let choose = tool(FOLDER, t("Folder…", "Folder…"), Some(ext(extensions::Do::ChooseFolder)));
         let label = if all.loading { t("Loading…", "Wczytywanie…") } else { t("Refresh", "Odśwież") };
-        let mut content = column![heading(t("Extension store", "Sklep z rozszerzeniami")), small(about), row![place, choose, tool(REFRESH, label, browse)].spacing(8).align_y(Center)].spacing(10);
+        let mut content = column![
+            heading(t("Extension store", "Sklep z rozszerzeniami")),
+            small(about),
+            row![place, choose, tool(REFRESH, label, browse)].spacing(8).align_y(Center)
+        ]
+        .spacing(10);
         content = content.push(all.store_error.as_deref().map(problem));
         if all.trusts_store() {
             let forget = tool(X, t("Forget", "Zapomnij"), Some(ext(extensions::Do::ForgetStore)));
-            content = content.push(row![small(t("You trusted the certificate of this server.", "Certyfikat tego serwera ma Twoje zaufanie.")).width(Fill), forget].align_y(Center));
+            content = content.push(
+                row![
+                    small(t("You trusted the certificate of this server.", "Certyfikat tego serwera ma Twoje zaufanie.")).width(Fill),
+                    forget
+                ]
+                .align_y(Center),
+            );
         }
         let Some(found) = &all.found else { return content.into() };
         if found.is_empty() {
@@ -274,9 +350,12 @@ impl App {
 fn described(manifest: &Manifest) -> Element<'_, Message> {
     let author = if manifest.author.is_empty() { String::new() } else { format!(" · {}", manifest.author) };
     let about = (!manifest.description.is_empty()).then(|| small(&manifest.description));
-    column![
-        row![heading(&manifest.name).wrapping(WRAP), text(format!("{}{author}", manifest.version)).size(12).color(colors().muted).wrapping(WRAP)].spacing(8).align_y(Center),
+    column![row![
+        heading(&manifest.name).wrapping(WRAP),
+        text(format!("{}{author}", manifest.version)).size(12).color(colors().muted).wrapping(WRAP)
     ]
+    .spacing(8)
+    .align_y(Center),]
     .push(about)
     .push(text(network(manifest)).size(11).color(colors().muted).wrapping(WRAP))
     .spacing(3)
@@ -289,11 +368,17 @@ pub(super) fn forward<'a>(forward: &'a Forward, session: &'a Session) -> Element
     let channels = session.model.buffers.values().filter(|buffer| is_channel(&buffer.name) && !buffer.members.is_empty());
     let channels: Vec<Element<'a, Message>> = channels
         .map(|buffer| {
-            let content = row![icon(HASH, 14.0, colors().muted), text(buffer.name.trim_start_matches('#')).color(colors().title)].spacing(8).align_y(Center);
+            let content = row![icon(HASH, 14.0, colors().muted), text(buffer.name.trim_start_matches('#')).color(colors().title)]
+                .spacing(8)
+                .align_y(Center);
             button(content).width(Fill).padding([8, 10]).style(flat(None, 6.0)).on_press(act(Do::ForwardTo(buffer.name.clone()))).into()
         })
         .collect();
-    let list: Element<'a, Message> = if channels.is_empty() { small(t("You are not on any channel of this server.", "Nie jesteś na żadnym kanale tego serwera.")).into() } else { column(channels).into() };
+    let list: Element<'a, Message> = if channels.is_empty() {
+        small(t("You are not on any channel of this server.", "Nie jesteś na żadnym kanale tego serwera.")).into()
+    } else {
+        column(channels).into()
+    };
     let quote = container(text(&forward.text).size(12).color(colors().body).wrapping(WRAP)).padding(10).width(Fill);
     let quote = quote.style(|_| container::background(colors().input).border(border::rounded(6)));
     column![
@@ -312,7 +397,13 @@ pub(super) fn forward<'a>(forward: &'a Forward, session: &'a Session) -> Element
 /// A window that an extension asked for. It only describes it; this draws it and says whose it is.
 pub(super) fn extension_dialog(dialog: &Dialog) -> Element<'_, Message> {
     let from = format!("{}: {}", t("Extension", "Rozszerzenie"), dialog.from);
-    let mut content = column![column![text(&dialog.title).size(20).font(BOLD).color(colors().title).wrapping(WRAP), text(from).size(12).color(colors().muted)].spacing(2)].spacing(12).width(520);
+    let mut content = column![column![
+        text(&dialog.title).size(20).font(BOLD).color(colors().title).wrapping(WRAP),
+        text(from).size(12).color(colors().muted)
+    ]
+    .spacing(2)]
+    .spacing(12)
+    .width(520);
     if !dialog.text.is_empty() {
         content = content.push(text(&dialog.text).color(colors().body).wrapping(WRAP));
     }
@@ -333,7 +424,12 @@ pub(super) fn extension_dialog(dialog: &Dialog) -> Element<'_, Message> {
         };
         content = content.push(column![].push((!label.is_empty()).then(|| small(label))).push(input).spacing(4));
     }
-    let shown = |value: &'_ str| container(text(value.to_string()).size(12).font(Font::MONOSPACE).color(colors().body).wrapping(text::Wrapping::Glyph)).padding([8, 10]).width(Fill).style(|_| container::background(colors().input).border(border::rounded(6)));
+    let shown = |value: &'_ str| {
+        container(text(value.to_string()).size(12).font(Font::MONOSPACE).color(colors().body).wrapping(text::Wrapping::Glyph))
+            .padding([8, 10])
+            .width(Fill)
+            .style(|_| container::background(colors().input).border(border::rounded(6)))
+    };
     if !dialog.link.is_empty() {
         content = content.push(shown(&dialog.link));
     }

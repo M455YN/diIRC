@@ -14,8 +14,10 @@ const ABOUT: [Both; FILTERS.len()] = [
     Both("A specific day — pick from the calendar", "Konkretny dzień — wybierz z kalendarza"),
 ];
 /// On their own, unlike in a date.
-const MONTHS: [&str; 12] = ["Styczeń", "Luty", "Marzec", "Kwiecień", "Maj", "Czerwiec", "Lipiec", "Sierpień", "Wrzesień", "Październik", "Listopad", "Grudzień"];
-const WEEKDAYS: [Both; 7] = [Both("Mo", "Pn"), Both("Tu", "Wt"), Both("We", "Śr"), Both("Th", "Cz"), Both("Fr", "Pt"), Both("Sa", "So"), Both("Su", "Nd")];
+const MONTHS: [&str; 12] =
+    ["Styczeń", "Luty", "Marzec", "Kwiecień", "Maj", "Czerwiec", "Lipiec", "Sierpień", "Wrzesień", "Październik", "Listopad", "Grudzień"];
+const WEEKDAYS: [Both; 7] =
+    [Both("Mo", "Pn"), Both("Tu", "Wt"), Both("We", "Śr"), Both("Th", "Cz"), Both("Fr", "Pt"), Both("Sa", "So"), Both("Su", "Nd")];
 
 fn act(action: Do) -> Message {
     Message::Search(action)
@@ -27,11 +29,20 @@ pub fn field(window: Option<&Window>) -> Element<'_, Message> {
         let open = button(icon(SEARCH, 20.0, colors().muted)).padding(6).style(flat(None, 8.0)).on_press(act(Do::Open));
         return tooltip(open, tip_box(t("Search", "Szukaj")), tooltip::Position::Bottom).into();
     };
-    let input = text_input(t("Search", "Szukaj"), &window.text).id(FIELD_ID).size(14).padding(0).on_input(|text| act(Do::Input(text))).on_submit(act(Do::Submit));
-    let input = input.style(|_, _| text_input::Style { background: Color::TRANSPARENT.into(), border: Border::default(), ..input_style(false) });
+    let input = text_input(t("Search", "Szukaj"), &window.text)
+        .id(FIELD_ID)
+        .size(14)
+        .padding(0)
+        .on_input(|text| act(Do::Input(text)))
+        .on_submit(act(Do::Submit));
+    let input =
+        input.style(|_, _| text_input::Style { background: Color::TRANSPARENT.into(), border: Border::default(), ..input_style(false) });
     let close = button(icon(X, 14.0, colors().muted)).padding(2).style(flat(None, 4.0)).on_press(act(Do::Close));
     let close = tooltip(close, tip_box(t("Close search (Esc)", "Zamknij wyszukiwanie (Esc)")), tooltip::Position::Bottom);
-    let field = container(row![icon(SEARCH, 14.0, colors().muted), input, close].spacing(6).align_y(Center)).width(220).padding([0, 8]).center_y(32);
+    let field = container(row![icon(SEARCH, 14.0, colors().muted), input, close].spacing(6).align_y(Center))
+        .width(220)
+        .padding([0, 8])
+        .center_y(32);
     field.style(|_| container::background(colors().input).border(border::rounded(6).width(1).color(colors().line))).into()
 }
 
@@ -40,13 +51,17 @@ pub fn popup<'a>(window: &Window, popup: Popup, right: f32) -> Element<'a, Messa
     let heading = |label: String| container(caption(label)).padding(padding::horizontal(12).top(8).bottom(4));
     let entry = |index: usize, image, label: String, about: String| {
         let label = text(label).font(MEDIUM).color(colors().title).wrapping(text::Wrapping::None);
-        let content = row![icon(image, 14.0, colors().muted), label, text(about).size(12).color(colors().muted).width(Fill)].spacing(8).align_y(Center);
+        let content = row![icon(image, 14.0, colors().muted), label, text(about).size(12).color(colors().muted).width(Fill)]
+            .spacing(8)
+            .align_y(Center);
         let is_chosen = index == window.chosen;
         button(content).width(Fill).padding([8, 12]).style(flat(is_chosen.then(|| colors().line), 0.0)).on_press(act(Do::Pick(index)))
     };
     let content = match popup {
         Popup::Filters(filters) => {
-            let rows = filters.into_iter().enumerate().map(|(index, filter)| entry(index, if filter < 2 { USER } else { CALENDAR }, FILTERS[filter].into(), ABOUT[filter].get().into()).into());
+            let rows = filters.into_iter().enumerate().map(|(index, filter)| {
+                entry(index, if filter < 2 { USER } else { CALENDAR }, FILTERS[filter].into(), ABOUT[filter].get().into()).into()
+            });
             column![heading(t("Filters", "Filtry").into()), column(rows)]
         }
         Popup::People(_, people) if people.is_empty() => {
@@ -58,11 +73,20 @@ pub fn popup<'a>(window: &Window, popup: Popup, right: f32) -> Element<'a, Messa
             column![heading(t("Users", "Użytkownicy").into()), column(rows)]
         }
         Popup::Day(filter) => {
-            let hint = if polish() { format!("Wybierz datę dla „{filter}” lub wpisz ją") } else { format!("Pick a date for “{filter}” or type it") };
-            column![container(text(hint).size(12).color(colors().muted)).padding(padding::horizontal(12).top(8).bottom(4)), calendar(window.month)]
+            let hint = if polish() {
+                format!("Wybierz datę dla „{filter}” lub wpisz ją")
+            } else {
+                format!("Pick a date for “{filter}” or type it")
+            };
+            column![
+                container(text(hint).size(12).color(colors().muted)).padding(padding::horizontal(12).top(8).bottom(4)),
+                calendar(window.month)
+            ]
         }
     };
-    let card = container(content.padding(padding::bottom(4))).width(420).style(|_| container::background(colors().menu).border(border::rounded(6).width(1).color(colors().line)));
+    let card = container(content.padding(padding::bottom(4)))
+        .width(420)
+        .style(|_| container::background(colors().menu).border(border::rounded(6).width(1).color(colors().line)));
     let card = container(motion::unfold(opaque(card), false)).align_right(Fill).padding(padding::right(right).top(42));
     // A click elsewhere closes it, but the header stays in reach.
     let around = column![space().height(46), mouse_area(space().width(Fill).height(Fill)).on_press(act(Do::Hide))];
@@ -72,7 +96,8 @@ pub fn popup<'a>(window: &Window, popup: Popup, right: f32) -> Element<'a, Messa
 fn calendar<'a>(month: NaiveDate) -> Element<'a, Message> {
     let today = Local::now().date_naive();
     let arrow = |image, label, to: Option<NaiveDate>| {
-        let arrow = button(icon(image, 16.0, colors().muted)).padding(4).style(flat(None, 4.0)).on_press_maybe(to.map(|to| act(Do::Month(to))));
+        let arrow =
+            button(icon(image, 16.0, colors().muted)).padding(4).style(flat(None, 4.0)).on_press_maybe(to.map(|to| act(Do::Month(to))));
         tooltip(arrow, tip_box(label), tooltip::Position::Bottom)
     };
     let name = if polish() { format!("{} {}", MONTHS[month.month0() as usize], month.year()) } else { month.format("%B %Y").to_string() };
@@ -81,7 +106,14 @@ fn calendar<'a>(month: NaiveDate) -> Element<'a, Message> {
         text(name).size(13).font(SEMIBOLD).color(colors().title).width(Fill).align_x(Center),
         arrow(CHEVRON_RIGHT, t("Next month", "Następny miesiąc"), month.checked_add_months(Months::new(1))),
     ];
-    let mut weeks = column![row(WEEKDAYS.iter().map(|day| text(day.get()).size(11).font(SEMIBOLD).color(colors().muted).width(Fill).align_x(Center).into()))].spacing(2);
+    let mut weeks = column![row(WEEKDAYS.iter().map(|day| text(day.get())
+        .size(11)
+        .font(SEMIBOLD)
+        .color(colors().muted)
+        .width(Fill)
+        .align_x(Center)
+        .into()))]
+    .spacing(2);
     let start = month.checked_sub_days(Days::new(month.weekday().num_days_from_monday().into())).unwrap_or(month);
     let mut days = start.iter_days().peekable();
     while days.peek().is_some_and(|day| first_day(*day) <= month) {
@@ -89,19 +121,29 @@ fn calendar<'a>(month: NaiveDate) -> Element<'a, Message> {
             let color = if first_day(day) == month { colors().title } else { colors().faint };
             let label = text(day.day()).size(12).color(color).font(if day == today { BOLD } else { FONT });
             let look = flat(None, 12.0);
-            let button = button(container(label).center(Fill)).width(24).height(24).padding(0).on_press(act(Do::Day(day))).style(move |theme, status| {
-                let mut style = look(theme, status);
-                if day == today {
-                    style.border = style.border.width(1).color(INDIGO);
-                }
-                style
-            });
+            let button = button(container(label).center(Fill)).width(24).height(24).padding(0).on_press(act(Do::Day(day))).style(
+                move |theme, status| {
+                    let mut style = look(theme, status);
+                    if day == today {
+                        style.border = style.border.width(1).color(INDIGO);
+                    }
+                    style
+                },
+            );
             container(button).center_x(Fill).into()
         })));
     }
-    let quick = |label, day: Option<NaiveDate>| button(text(label).size(12).color(colors().link)).padding([2, 8]).style(flat(None, 4.0)).on_press_maybe(day.map(|day| act(Do::Day(day))));
+    let quick = |label, day: Option<NaiveDate>| {
+        button(text(label).size(12).color(colors().link))
+            .padding([2, 8])
+            .style(flat(None, 4.0))
+            .on_press_maybe(day.map(|day| act(Do::Day(day))))
+    };
     let quick = row![quick(t("Today", "Dzisiaj"), Some(today)), quick(t("Yesterday", "Wczoraj"), today.pred_opt())].spacing(4);
-    column![head.align_y(Center), weeks, bar(Fill, 1, colors().line, border::radius(0)), container(quick).center_x(Fill)].spacing(6).padding(8).into()
+    column![head.align_y(Center), weeks, bar(Fill, 1, colors().line, border::radius(0)), container(quick).center_x(Fill)]
+        .spacing(6)
+        .padding(8)
+        .into()
 }
 
 /// The panel with the results, in place of the list of users.
@@ -113,15 +155,27 @@ pub fn results<'a>(window: &'a Window, session: &'a Session) -> Element<'a, Mess
         None => t("Search", "Szukaj").into(),
     };
     let (image, label, about) = if window.newest {
-        (NEWEST, t("Newest", "Najnowsze"), t("Newest first. Click for the oldest.", "Najnowsze najpierw. Kliknij, aby zmienić na najstarsze."))
+        (
+            NEWEST,
+            t("Newest", "Najnowsze"),
+            t("Newest first. Click for the oldest.", "Najnowsze najpierw. Kliknij, aby zmienić na najstarsze."),
+        )
     } else {
-        (OLDEST, t("Oldest", "Najstarsze"), t("Oldest first. Click for the newest.", "Najstarsze najpierw. Kliknij, aby zmienić na najnowsze."))
+        (
+            OLDEST,
+            t("Oldest", "Najstarsze"),
+            t("Oldest first. Click for the newest.", "Najstarsze najpierw. Kliknij, aby zmienić na najnowsze."),
+        )
     };
     let turn = row![icon(image, 14.0, colors().muted), text(label).size(12).color(colors().body)].spacing(4).align_y(Center);
-    let turn = tooltip(button(turn).padding([4, 6]).style(flat(None, 4.0)).on_press(act(Do::Turn)), tip_box(about), tooltip::Position::Bottom);
+    let turn =
+        tooltip(button(turn).padding([4, 6]).style(flat(None, 4.0)).on_press(act(Do::Turn)), tip_box(about), tooltip::Position::Bottom);
     let close = button(icon(X, 16.0, colors().muted)).padding(6).style(flat(None, 4.0)).on_press(act(Do::Close));
     let title = container(text(title).font(SEMIBOLD).color(colors().title).wrapping(text::Wrapping::None)).width(Fill).clip(true);
-    let mut panel = column![container(row![title, turn, close].spacing(4).align_y(Center)).padding([0, 12]).center_y(46), bar(Fill, 1, colors().edge, border::radius(0))];
+    let mut panel = column![
+        container(row![title, turn, close].spacing(4).align_y(Center)).padding([0, 12]).center_y(46),
+        bar(Fill, 1, colors().edge, border::radius(0))
+    ];
 
     if !window.query.chips.is_empty() {
         let chips = window.query.chips.iter().map(|chip| {
@@ -136,13 +190,18 @@ pub fn results<'a>(window: &'a Window, session: &'a Session) -> Element<'a, Mess
                 space().width(4),
                 icon(X, 10.0, colors().muted),
             ];
-            let chip = button(content.align_y(Center)).padding([3, 8]).style(flat(Some(colors().line), 12.0)).on_press(act(Do::Remove(chip.range.clone())));
+            let chip = button(content.align_y(Center))
+                .padding([3, 8])
+                .style(flat(Some(colors().line), 12.0))
+                .on_press(act(Do::Remove(chip.range.clone())));
             tooltip(chip, tip_box(t("Click to remove the filter", "Kliknij, aby usunąć filtr")), tooltip::Position::Bottom).into()
         });
         panel = panel.push(container(row(chips).spacing(6).wrap()).padding([8, 12])).push(bar(Fill, 1, colors().edge, border::radius(0)));
     }
 
-    let note = |label: String, color| container(text(label).size(12).color(color).wrapping(WRAP).align_x(Center)).center_x(Fill).padding([32, 12]).into();
+    let note = |label: String, color| {
+        container(text(label).size(12).color(color).wrapping(WRAP).align_x(Center)).center_x(Fill).padding([32, 12]).into()
+    };
     let body: Element<'a, Message> = match &window.found {
         None if window.searching => space().into(),
         None => {
@@ -161,7 +220,8 @@ pub fn results<'a>(window: &'a Window, session: &'a Session) -> Element<'a, Mess
                     day = own_day;
                     let label = parse(&hit.time).map_or(day.into(), |time| dates::show(&time, "d MMMM yyyy", polish()));
                     let label = container(text(label).size(12).font(SEMIBOLD).color(colors().body)).center_x(Fill).padding(4);
-                    list = list.push(container(label.style(|_| container::background(colors().input).border(border::rounded(4)))).padding([6, 4]));
+                    list = list
+                        .push(container(label.style(|_| container::background(colors().input).border(border::rounded(4)))).padding([6, 4]));
                 }
                 list = list.push(result(hit, index, window, session));
             }
@@ -202,7 +262,9 @@ fn result<'a>(hit: &'a Hit, index: usize, window: &Window, session: &'a Session)
     }
     spans.push(text::Span::new(&hit.text[at..]));
     // Three lines are enough to recognize it.
-    let said = container(rich_text(spans).size(13).color(colors().body).line_height(text::LineHeight::Absolute(18.into())).wrapping(WRAP)).max_height(54).clip(true);
+    let said = container(rich_text(spans).size(13).color(colors().body).line_height(text::LineHeight::Absolute(18.into())).wrapping(WRAP))
+        .max_height(54)
+        .clip(true);
     let content = column![head.spacing(8).align_y(Center), container(said).padding(padding::left(32))].spacing(2).width(Fill);
     button(content).width(Fill).padding([6, 8]).style(flat(None, 6.0)).on_press(act(Do::GoTo(index))).into()
 }

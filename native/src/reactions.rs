@@ -61,7 +61,12 @@ impl Reactions {
     pub fn to_map(&self) -> Value {
         let nicks = |nicks: &[String]| nicks.iter().map(|nick| (nick.clone(), true.into())).collect::<Map<_, _>>();
         let kinds = |kinds: &[Kind]| kinds.iter().map(|(emoji, who)| (emoji.clone(), nicks(who).into())).collect::<Map<_, _>>();
-        let chat = |chat: &Chat| chat.0.iter().map(|one| (format!("{}|{:x}", one.author.to_lowercase(), one.hash), kinds(&one.kinds).into())).collect::<Map<_, _>>();
+        let chat = |chat: &Chat| {
+            chat.0
+                .iter()
+                .map(|one| (format!("{}|{:x}", one.author.to_lowercase(), one.hash), kinds(&one.kinds).into()))
+                .collect::<Map<_, _>>()
+        };
         self.0.iter().map(|(name, one)| (name.clone(), chat(one).into())).collect::<Map<_, _>>().into()
     }
 
@@ -71,7 +76,9 @@ impl Reactions {
         for (name, chat) in object(map) {
             let messages = object(&chat).into_iter().filter_map(|(message, kinds)| {
                 let (author, hash) = message.rsplit_once('|')?;
-                let kinds = object(&kinds).into_iter().map(|(emoji, nicks)| (emoji, object(&nicks).into_iter().map(|(nick, _)| nick).collect::<Vec<_>>()));
+                let kinds = object(&kinds)
+                    .into_iter()
+                    .map(|(emoji, nicks)| (emoji, object(&nicks).into_iter().map(|(nick, _)| nick).collect::<Vec<_>>()));
                 let kinds: Vec<Kind> = kinds.filter(|(_, nicks)| !nicks.is_empty()).take(MAX_KINDS).collect();
                 (!kinds.is_empty()).then_some(Reacted { author: author.into(), hash: u32::from_str_radix(hash, 16).ok()?, kinds })
             });
@@ -137,7 +144,13 @@ impl<'a> Reaction<'a> {
         let action = words.next()?;
         let (add, emoji) = action.strip_prefix('+').map(|emoji| (true, emoji)).or_else(|| Some((false, action.strip_prefix('-')?)))?;
         let (author, hash, channel) = (words.next()?, u32::from_str_radix(words.next()?, 16).ok()?, words.next());
-        (is_emoji(emoji) && author.len() <= 64 && channel.is_none_or(is_channel) && words.next().is_none()).then_some(Self { add, emoji, author, hash, channel })
+        (is_emoji(emoji) && author.len() <= 64 && channel.is_none_or(is_channel) && words.next().is_none()).then_some(Self {
+            add,
+            emoji,
+            author,
+            hash,
+            channel,
+        })
     }
 
     pub fn write(&self) -> String {
@@ -221,7 +234,16 @@ mod tests {
         assert_eq!(reaction.write(), "LUNAREACT +❤️ Bob ff #a");
         assert_eq!(Reaction::read("+❤️ Bob ff #a"), Some(reaction));
         assert_eq!(Reaction::read("-👍 Bob 1a2b3c4d").map(|reaction| (reaction.add, reaction.channel)), Some((false, None)));
-        for wrong in ["👍 Bob 1", "+ Bob 1", "+👍 Bob", "+👍 Bob 1 a", "+👍 Bob 1 #a b", "+👍 Bob x", "+text Bob 1", &format!("+{} Bob 1", "👍".repeat(11))] {
+        for wrong in [
+            "👍 Bob 1",
+            "+ Bob 1",
+            "+👍 Bob",
+            "+👍 Bob 1 a",
+            "+👍 Bob 1 #a b",
+            "+👍 Bob x",
+            "+text Bob 1",
+            &format!("+{} Bob 1", "👍".repeat(11)),
+        ] {
             assert_eq!(Reaction::read(wrong), None, "{wrong}");
         }
     }
@@ -236,7 +258,9 @@ mod tests {
         let again: Reactions = serde_json::from_str(&serde_json::to_string(&all).unwrap()).unwrap();
         assert_eq!(again.chat("s", "#a").unwrap().of("bob", 1).len(), 1);
         reaction.add = false;
-        assert!(all.apply("s", "#a", "ala", &reaction) && all.apply("s", "#a", "iza", &reaction) && !all.apply("s", "#a", "iza", &reaction));
+        assert!(
+            all.apply("s", "#a", "ala", &reaction) && all.apply("s", "#a", "iza", &reaction) && !all.apply("s", "#a", "iza", &reaction)
+        );
         assert!(all.chat("s", "#a").unwrap().0.is_empty());
         for hash in 0..600 {
             all.apply("s", "#a", "ala", &Reaction { add: true, hash, ..reaction });

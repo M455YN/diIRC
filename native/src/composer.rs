@@ -5,8 +5,8 @@ use std::ops::Range;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use iced::widget::text_editor::{Action, Content, Cursor, Edit, Position};
 use iced::widget::operation;
+use iced::widget::text_editor::{Action, Content, Cursor, Edit, Position};
 use iced::{task, Task};
 
 use crate::markdown::{self, Edited, Format, NEWLINE};
@@ -191,7 +191,11 @@ impl Composer {
         let from = if back { &mut self.undo } else { &mut self.redo };
         if let Some(edited) = from.pop() {
             let now = (self.text(), self.selected());
-            if back { self.redo.push(now) } else { self.undo.push(now) }
+            if back {
+                self.redo.push(now)
+            } else {
+                self.undo.push(now)
+            }
             self.set(edited);
         }
     }
@@ -219,7 +223,9 @@ impl Composer {
         let (start, typed) = match &last {
             Some(last) => (last.start, last.typed.clone()),
             None => {
-                let start = text[..selected.start].rfind(char::is_whitespace).map_or(0, |at| at + text[at..].chars().next().map_or(0, char::len_utf8));
+                let start = text[..selected.start]
+                    .rfind(char::is_whitespace)
+                    .map_or(0, |at| at + text[at..].chars().next().map_or(0, char::len_utf8));
                 (start, text[start..selected.start].trim_start_matches('@').to_string())
             }
         };
@@ -365,7 +371,9 @@ impl App {
                 return Task::none();
             }
             Compose::Sent(id, result) => {
-                let Some(composer) = self.composers().find(|composer| composer.files.iter().any(|file| file.id == id)) else { return Task::none() };
+                let Some(composer) = self.composers().find(|composer| composer.files.iter().any(|file| file.id == id)) else {
+                    return Task::none();
+                };
                 match result {
                     Ok(url) => composer.files.iter_mut().filter(|file| file.id == id).for_each(|file| file.url = Some(url.clone())),
                     Err(error) => {
@@ -403,7 +411,10 @@ impl App {
     fn attach(&mut self, files: Vec<Source>) -> Task<Message> {
         let in_chat = self.sessions.get(self.active).is_some_and(|session| session.model.active != SERVER);
         if self.client.uploads.to == Host::Disabled {
-            self.composer.fail(t("Sending files is turned off. Choose a provider in the settings.", "Wysyłanie jest wyłączone w ustawieniach. Włącz dostawcę wysyłania w Ustawieniach."));
+            self.composer.fail(t(
+                "Sending files is turned off. Choose a provider in the settings.",
+                "Wysyłanie jest wyłączone w ustawieniach. Włącz dostawcę wysyłania w Ustawieniach.",
+            ));
             return self.forget_error();
         }
         if !in_chat {
@@ -418,7 +429,8 @@ impl App {
             let (send, handle) = Task::perform(send, move |result| Message::Compose(Compose::Sent(id, result))).abortable();
             tasks.push(send);
             let name = source.name();
-            tasks.push(Task::perform(upload::thumbnail(source), move |image| Message::Compose(Compose::Thumbnail(id, image.map(Box::new)))));
+            tasks
+                .push(Task::perform(upload::thumbnail(source), move |image| Message::Compose(Compose::Thumbnail(id, image.map(Box::new)))));
             self.composer.files.push(Attachment { id, name, image: None, url: None, _sending: handle.abort_on_drop() });
         }
         Task::batch(tasks)
@@ -477,7 +489,13 @@ mod tests {
     fn tab_goes_through_the_nicks_that_fit() {
         let mut composer = Composer::default();
         let press = |composer: &mut Composer, back| {
-            let find = |start: &str| ["Ala", "Albert", "bob"].iter().filter(|nick| nick.to_lowercase().starts_with(&start.to_lowercase())).map(|nick| nick.to_string()).collect();
+            let find = |start: &str| {
+                ["Ala", "Albert", "bob"]
+                    .iter()
+                    .filter(|nick| nick.to_lowercase().starts_with(&start.to_lowercase()))
+                    .map(|nick| nick.to_string())
+                    .collect()
+            };
             composer.complete_nick(back, find, |nick| format!("{nick}: "), 400);
             composer.text()
         };

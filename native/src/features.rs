@@ -10,8 +10,8 @@ use irc::proto::{Command, Response};
 use crate::extensions::Chat;
 use crate::luna::{self, Here, Shared};
 use crate::markdown::NEWLINE;
-use crate::reactions::{self, Reaction};
 use crate::model::{is_channel, split_message, Model, SERVER};
+use crate::reactions::{self, Reaction};
 use crate::servers::{Client, Server};
 use crate::view::t;
 use crate::{media, App, Message, Session};
@@ -61,7 +61,13 @@ pub enum Do {
 }
 
 fn here<'a>(client: &Client, server: &'a Server, model: &'a Model, denied: bool) -> Here<'a> {
-    Here { server: &server.id, me: &model.nick, announces: client.announce, has_tags: model.has_tags && !denied, avatars: client.avatars && server.avatars }
+    Here {
+        server: &server.id,
+        me: &model.nick,
+        announces: client.announce,
+        has_tags: model.has_tags && !denied,
+        avatars: client.avatars && server.avatars,
+    }
 }
 
 impl Session {
@@ -126,7 +132,9 @@ impl App {
                     self.error = None;
                     self.set_face(&id, Some(face));
                 }
-                None => self.error = Some(t("This file is not an image Luna can read", "Tego pliku Luna nie umie odczytać jako obrazu").into()),
+                None => {
+                    self.error = Some(t("This file is not an image Luna can read", "Tego pliku Luna nie umie odczytać jako obrazu").into())
+                }
             },
             Do::RemoveFace(id) => self.set_face(&id, None),
             Do::CopyLog => {
@@ -148,7 +156,9 @@ impl App {
             }
             Do::Reactions(number) => self.message_menu = Some(crate::MessageMenu { number, at: None, full: false }),
             Do::React(number, emoji) => {
-                let Session { server, model, luna, sender: Some(sender), .. } = &mut self.sessions[self.active] else { return Task::none() };
+                let Session { server, model, luna, sender: Some(sender), .. } = &mut self.sessions[self.active] else {
+                    return Task::none();
+                };
                 let buffer = &model.buffers[&model.active];
                 let Some(line) = buffer.line(number) else { return Task::none() };
                 let (Some(author), hash) = (line.nick.as_deref(), line.hash) else { return Task::none() };
@@ -163,7 +173,8 @@ impl App {
                 luna.react(&mut self.shared, here, nicks, &reaction);
                 // For other clients. The Lunas that understand both take only one of them.
                 if let (Some(id), true) = (&line.id, model.has_tags) {
-                    let message = irc::proto::Message::with_tags(Some(reactions::tags(reaction.add, &emoji, id)), None, "TAGMSG", vec![&buffer.name]);
+                    let message =
+                        irc::proto::Message::with_tags(Some(reactions::tags(reaction.add, &emoji, id)), None, "TAGMSG", vec![&buffer.name]);
                     // The connection reports by itself when it is lost.
                     let _ = message.map(|message| sender.send(message));
                 }
@@ -321,7 +332,11 @@ pub const TICK: Duration = Duration::from_millis(luna::SPACING.as_millis() as u6
 
 fn forwarded(text: &str) -> String {
     let text = text.replace("\r\n", "\n").replace('\n', &NEWLINE.to_string());
-    if text.chars().count() > MAX_FORWARD { text.chars().take(MAX_FORWARD - 1).chain(['…']).collect() } else { text }
+    if text.chars().count() > MAX_FORWARD {
+        text.chars().take(MAX_FORWARD - 1).chain(['…']).collect()
+    } else {
+        text
+    }
 }
 
 #[cfg(test)]

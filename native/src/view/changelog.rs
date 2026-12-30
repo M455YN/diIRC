@@ -12,12 +12,15 @@ pub fn view<'a>(window: &'a Window, client: &'a Client, media: &'a Media, reveal
     let act = Message::Changelog;
     let current = update::current();
     let sign = container(icon(HISTORY, 20.0, INDIGO)).center(40);
-    let sign = sign.style(|_| container::background(INDIGO.scale_alpha(0.2)).border(border::rounded(12).width(1).color(INDIGO.scale_alpha(0.2))));
+    let sign =
+        sign.style(|_| container::background(INDIGO.scale_alpha(0.2)).border(border::rounded(12).width(1).color(INDIGO.scale_alpha(0.2))));
     let version = container(text(format!("v{current}")).size(12).font(Font::MONOSPACE).color(colors().muted)).padding([2, 8]);
     let version = version.style(|_| container::background(colors().card).border(border::rounded(12).width(1).color(colors().line)));
     let names = column![
         row![text(t("Release notes", "Zmiany wersji")).size(18).font(BOLD).color(colors().title), version].spacing(8).align_y(Center),
-        text(t("Release notes and update history for Luna IRC", "Informacje o wydaniach i historia aktualizacji Luna IRC")).size(12).color(colors().muted),
+        text(t("Release notes and update history for Luna IRC", "Informacje o wydaniach i historia aktualizacji Luna IRC"))
+            .size(12)
+            .color(colors().muted),
     ];
     let outcome = match &window.looking {
         Looking::Done(Ok(())) => Some(text(t("You are up to date", "Masz najnowszą wersję")).color(colors().online)),
@@ -37,10 +40,15 @@ pub fn view<'a>(window: &'a Window, client: &'a Client, media: &'a Media, reveal
     let refresh = button(refresh).padding(8).style(flat(None, 8.0)).on_press_maybe(again.clone());
     let refresh = tooltip(refresh, tip_box(t("Refresh release notes", "Odśwież zmiany")), tooltip::Position::Bottom);
     let close = button(icon(X, 16.0, colors().muted)).padding(8).style(flat(None, 8.0)).on_press(Message::Cancel);
-    let header = row![sign, container(names).width(Fill)].push(outcome.map(|text| container(text.size(12)).max_width(220))).push(look).push(refresh).push(close);
+    let header = row![sign, container(names).width(Fill)]
+        .push(outcome.map(|text| container(text.size(12)).max_width(220)))
+        .push(look)
+        .push(refresh)
+        .push(close);
     let header = container(header.spacing(12).align_y(Center)).padding([16, 24]);
 
-    let middle = |content: iced::widget::Column<'a, Message>| container(content.spacing(12).align_x(Center)).center(Fill).padding(24).into();
+    let middle =
+        |content: iced::widget::Column<'a, Message>| container(content.spacing(12).align_x(Center)).center(Fill).padding(24).into();
     let body: Element<'a, Message> = if !window.notes.is_empty() {
         let notes = window.notes.iter().enumerate();
         let cards = notes.map(|(index, notes)| card(notes, index == 0, window.unfolded.contains(&notes.version), client, media, revealed));
@@ -60,11 +68,13 @@ pub fn view<'a>(window: &'a Window, client: &'a Client, media: &'a Media, reveal
     let state = if !window.notes.is_empty() && window.error.is_some() {
         text(t("Unable to refresh the notes", "Nie udało się odświeżyć informacji")).color(ROSE)
     } else if window.notes.iter().any(|notes| notes.version == current) {
-        text(format!("{} (v{current})", t("Notes available for the current version", "Opis bieżącej wersji jest dostępny"))).color(colors().online)
+        text(format!("{} (v{current})", t("Notes available for the current version", "Opis bieżącej wersji jest dostępny")))
+            .color(colors().online)
     } else if window.notes.is_empty() {
         text("")
     } else {
-        text(format!("{} v{current}", t("No notes yet for the current version", "Nie ma jeszcze opisu bieżącej wersji"))).color(colors().muted)
+        text(format!("{} v{current}", t("No notes yet for the current version", "Nie ma jeszcze opisu bieżącej wersji")))
+            .color(colors().muted)
     };
     let footer = row![container(state.size(12).font(MEDIUM)).width(Fill), secondary(t("Close", "Zamknij")).on_press(Message::Cancel)];
     let footer = container(footer.align_y(Center)).padding([12, 24]);
@@ -72,10 +82,19 @@ pub fn view<'a>(window: &'a Window, client: &'a Client, media: &'a Media, reveal
     column![header, edge(), container(body).height(Fill), edge(), footer].into()
 }
 
-fn card<'a>(notes: &'a Notes, newest: bool, unfolded: bool, client: &'a Client, media: &'a Media, revealed: &'a HashSet<String>) -> Element<'a, Message> {
+fn card<'a>(
+    notes: &'a Notes,
+    newest: bool,
+    unfolded: bool,
+    client: &'a Client,
+    media: &'a Media,
+    revealed: &'a HashSet<String>,
+) -> Element<'a, Message> {
     let pill = |label, color: Color| {
         let pill = container(text(label).size(11).font(SEMIBOLD).color(color)).padding([2, 8]);
-        pill.style(move |_| container::background(color.scale_alpha(0.15)).border(border::rounded(12).width(1).color(color.scale_alpha(0.2))))
+        pill.style(move |_| {
+            container::background(color.scale_alpha(0.15)).border(border::rounded(12).width(1).color(color.scale_alpha(0.2)))
+        })
     };
     let is_current = notes.version == update::current();
     let arrow = if unfolded { icon(CHEVRON_DOWN, 16.0, INDIGO) } else { icon(CHEVRON_RIGHT, 16.0, colors().muted) };
@@ -90,11 +109,14 @@ fn card<'a>(notes: &'a Notes, newest: bool, unfolded: bool, client: &'a Client, 
         let parts = notes.parts.iter().enumerate().filter_map(|(index, part)| match part {
             Part::Text(text) => Some(markdown::Writer::new(text, (&notes.version, index), None, client, None, revealed).document()),
             // Without previews the address is still there to click.
-            Part::Image(address) => preview(address, media, false, client).filter(|_| client.previews).or_else(|| Some(chat_text(vec![link_span(true, address)], colors().body))),
+            Part::Image(address) => preview(address, media, false, client)
+                .filter(|_| client.previews)
+                .or_else(|| Some(chat_text(vec![link_span(true, address)], colors().body))),
         });
-        content = content
-            .push(bar(Fill, 1, colors().edge, border::radius(0)))
-            .push(container(column(parts).spacing(8)).padding(16));
+        content = content.push(bar(Fill, 1, colors().edge, border::radius(0))).push(container(column(parts).spacing(8)).padding(16));
     }
-    container(content).padding(1).style(|_| container::background(colors().card).border(border::rounded(12).width(1).color(colors().edge))).into()
+    container(content)
+        .padding(1)
+        .style(|_| container::background(colors().card).border(border::rounded(12).width(1).color(colors().edge)))
+        .into()
 }

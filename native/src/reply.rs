@@ -83,7 +83,11 @@ pub fn unquote(text: &str) -> (&str, Option<Reply>) {
     match parts {
         Some((nick, (quoted, answer))) if is_nick(nick) => {
             let preview = strip_irc_codes(quoted);
-            if preview.contains('<') { (text, None) } else { (answer, Some(Reply { id: None, nick: nick.into(), preview })) }
+            if preview.contains('<') {
+                (text, None)
+            } else {
+                (answer, Some(Reply { id: None, nick: nick.into(), preview }))
+            }
         }
         _ => (text, None),
     }
@@ -99,7 +103,11 @@ pub fn without_name<'a>(text: &'a str, nick: &str) -> &'a str {
     let rest = &name[nick.len()..];
     let ends = rest.starts_with([':', ',']) || (at && rest.starts_with(' '));
     let rest = rest.get(1..).unwrap_or_default().trim_start();
-    if ends && !rest.is_empty() { rest } else { text }
+    if ends && !rest.is_empty() {
+        rest
+    } else {
+        text
+    }
 }
 
 fn preview(text: &str) -> String {
@@ -163,7 +171,15 @@ mod tests {
         assert_eq!(reply.preview.chars().count(), MAX_PREVIEW);
         assert!(reply.quotes("ala", &long) && !reply.quotes("ola", &long) && !reply.quotes("ala", "słowo"));
         assert!(!Reply::default().quotes("", "x"));
-        for (text, rest) in [("ala: tak", "tak"), ("@Ala tak", "tak"), ("ala, tak", "tak"), ("ala tak", "ala tak"), ("alan: x", "alan: x"), ("ala:", "ala:"), ("żó", "żó")] {
+        for (text, rest) in [
+            ("ala: tak", "tak"),
+            ("@Ala tak", "tak"),
+            ("ala, tak", "tak"),
+            ("ala tak", "ala tak"),
+            ("alan: x", "alan: x"),
+            ("ala:", "ala:"),
+            ("żó", "żó"),
+        ] {
             assert_eq!(without_name(text, "ala"), rest);
         }
     }

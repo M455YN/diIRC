@@ -120,7 +120,8 @@ async fn load(only_official: bool) -> Result<Vec<Notes>, String> {
 async fn fetch(client: &reqwest::Client, url: &str) -> Result<Value, String> {
     let failed = |error: String| {
         if error.starts_with("403") || error.starts_with("429") {
-            t("GitHub rate limit reached. Please try again later.", "Osiągnięto limit zapytań GitHub. Spróbuj ponownie później.").to_string()
+            t("GitHub rate limit reached. Please try again later.", "Osiągnięto limit zapytań GitHub. Spróbuj ponownie później.")
+                .to_string()
         } else {
             error
         }
@@ -149,7 +150,9 @@ fn notes(version: &str, official: bool, text: &str) -> Option<Notes> {
 
 fn from_releases(releases: &Value) -> Vec<Notes> {
     let releases = releases.as_array().into_iter().flatten().filter(|release| release["draft"] != true);
-    releases.filter_map(|release| notes(release["tag_name"].as_str()?, false, &native_part(release["body"].as_str().unwrap_or_default()))).collect()
+    releases
+        .filter_map(|release| notes(release["tag_name"].as_str()?, false, &native_part(release["body"].as_str().unwrap_or_default())))
+        .collect()
 }
 
 fn from_gist(gist: &Value) -> Vec<Notes> {
@@ -199,7 +202,8 @@ mod tests {
             { "tag_name": "nightly", "body": "x" },
             { "tag_name": "v0.3.4", "body": "nasze" },
         ]);
-        let gist = json!({ "files": { "v0.3.4.md": { "content": "ich" }, "v0.3.0.md": { "content": "stare" }, "docs.md": { "content": "x" } } });
+        let gist =
+            json!({ "files": { "v0.3.4.md": { "content": "ich" }, "v0.3.0.md": { "content": "stare" }, "docs.md": { "content": "x" } } });
         let all = merge(from_releases(&own), from_gist(&gist));
         let all: Vec<_> = all.into_iter().map(|notes| (notes.version.to_string(), notes.official, notes.parts)).collect();
         let expected = [("0.3.5-10", false, ""), ("0.3.5-9", false, "dziewięć"), ("0.3.4", false, "nasze"), ("0.3.0", true, "stare")];
@@ -218,7 +222,10 @@ mod tests {
     fn images_are_taken_out_of_the_text() {
         let text = |text: &str| Part::Text(text.into());
         let image = |address: &str| Part::Image(address.into());
-        assert_eq!(parts("- a\n  ![b](https://c/ż.png)\n  ![d](e)\n- f\n"), [text("- a"), image("https://c/ż.png"), image("e"), text("- f")]);
+        assert_eq!(
+            parts("- a\n  ![b](https://c/ż.png)\n  ![d](e)\n- f\n"),
+            [text("- a"), image("https://c/ż.png"), image("e"), text("- f")]
+        );
         assert_eq!(parts("![x\n](y) ![z](w"), [text("![x\n](y) ![z](w")]);
         assert!(parts("").is_empty());
     }

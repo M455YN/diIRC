@@ -30,19 +30,31 @@ pub fn animated(file: &[u8], max_bytes: usize) -> Option<Vec<u8>> {
     }
     let (_, frames) = film::open(file)?;
     let side = u32::from(SIDE);
-    let steps: Vec<_> = frames.map_while(Result::ok).take(MAX_READ).map(|frame| {
-        let time = film::duration(&frame).as_millis() as u64 / 10;
-        Step { pixels: DynamicImage::ImageRgba8(frame.into_buffer()).resize_to_fill(side, side, FilterType::Lanczos3).into_rgba8(), time }
-    }).collect();
+    let steps: Vec<_> = frames
+        .map_while(Result::ok)
+        .take(MAX_READ)
+        .map(|frame| {
+            let time = film::duration(&frame).as_millis() as u64 / 10;
+            Step {
+                pixels: DynamicImage::ImageRgba8(frame.into_buffer()).resize_to_fill(side, side, FilterType::Lanczos3).into_rgba8(),
+                time,
+            }
+        })
+        .collect();
     let steps = every(steps.len().div_ceil(MAX_FRAMES), &steps);
-    [1, 2, 3, 4, 6, 8, 12].into_iter().map(|step| every(step, &steps)).take_while(|steps| steps.len() > 1).find_map(|steps| {
-        [128, 64, 32, 16, 8].into_iter().find_map(|colors| encode(&steps, colors).filter(|file| file.len() <= max_bytes))
-    })
+    [1, 2, 3, 4, 6, 8, 12]
+        .into_iter()
+        .map(|step| every(step, &steps))
+        .take_while(|steps| steps.len() > 1)
+        .find_map(|steps| [128, 64, 32, 16, 8].into_iter().find_map(|colors| encode(&steps, colors).filter(|file| file.len() <= max_bytes)))
 }
 
 /// Leaves one frame of so many; it lasts as long as all of them.
 fn every(count: usize, steps: &[Step]) -> Vec<Step> {
-    steps.chunks(count.max(1)).map(|group| Step { pixels: group[0].pixels.clone(), time: group.iter().map(|step| step.time).sum() }).collect()
+    steps
+        .chunks(count.max(1))
+        .map(|group| Step { pixels: group[0].pixels.clone(), time: group.iter().map(|step| step.time).sum() })
+        .collect()
 }
 
 fn encode(steps: &[Step], colors: usize) -> Option<Vec<u8>> {
@@ -74,7 +86,9 @@ fn encode(steps: &[Step], colors: usize) -> Option<Vec<u8>> {
         };
         let dispose = if has_holes { DisposalMethod::Background } else { DisposalMethod::Keep };
         let delay = step.time.clamp(2, u16::MAX.into()) as u16;
-        encoder.write_frame(&Frame { delay, dispose, transparent: Some(clear), width: SIDE, height: SIDE, buffer, ..Frame::default() }).ok()?;
+        encoder
+            .write_frame(&Frame { delay, dispose, transparent: Some(clear), width: SIDE, height: SIDE, buffer, ..Frame::default() })
+            .ok()?;
     }
     drop(encoder);
     Some(file)
@@ -102,13 +116,21 @@ fn palette(steps: &[Step], count: usize) -> Vec<Color> {
         group.sort_by_key(|(color, _)| color[channel]);
         let half = group.iter().map(|(_, count)| count).sum::<usize>() / 2;
         let mut seen = 0;
-        let cut = group.iter().take_while(|(_, count)| { seen += count; seen <= half }).count().clamp(1, group.len() - 1);
+        let cut = group
+            .iter()
+            .take_while(|(_, count)| {
+                seen += count;
+                seen <= half
+            })
+            .count()
+            .clamp(1, group.len() - 1);
         let rest = group.split_off(cut);
         groups.extend([group, rest].map(|group| (widest(&group), group)));
     }
     let average = |group: &[(Color, usize)]| {
         let all = group.iter().map(|(_, count)| count).sum::<usize>().max(1);
-        [0, 1, 2].map(|channel| ((group.iter().map(|(color, count)| usize::from(color[channel]) * count).sum::<usize>() + all / 2) / all) as u8)
+        [0, 1, 2]
+            .map(|channel| ((group.iter().map(|(color, count)| usize::from(color[channel]) * count).sum::<usize>() + all / 2) / all) as u8)
     };
     groups.iter().map(|(_, group)| average(group)).collect()
 }
@@ -136,13 +158,28 @@ mod tests {
         let frames: Vec<_> = film::open(file).unwrap().1.map(Result::unwrap).collect();
         let middle = |frame: &image::Frame| frame.buffer().get_pixel(16, 16).0;
         assert_eq!(frames[0].buffer().dimensions(), (32, 32));
-        (frames.len(), frames.iter().map(|frame| film::duration(frame).as_millis() as u64).sum(), middle(&frames[0]), middle(&frames[frames.len() - 1]))
+        (
+            frames.len(),
+            frames.iter().map(|frame| film::duration(frame).as_millis() as u64).sum(),
+            middle(&frames[0]),
+            middle(&frames[frames.len() - 1]),
+        )
     }
 
     #[test]
     fn a_moving_face_fits_and_keeps_its_colours_and_time() {
         // A blue square that turns red, on green.
-        let simple = film(96, 10, |frame, x, y| if x.abs_diff(48) < 20 && y.abs_diff(48) < 20 { if frame < 5 { [0, 0, 255, 255] } else { [255, 0, 0, 255] } } else { [0, 200, 0, 255] });
+        let simple = film(96, 10, |frame, x, y| {
+            if x.abs_diff(48) < 20 && y.abs_diff(48) < 20 {
+                if frame < 5 {
+                    [0, 0, 255, 255]
+                } else {
+                    [255, 0, 0, 255]
+                }
+            } else {
+                [0, 200, 0, 255]
+            }
+        });
         let made = animated(&simple, 5000).unwrap();
         assert!(made.len() <= 5000);
         let (count, time, first, last) = read(&made);
@@ -150,7 +187,10 @@ mod tests {
         assert!(first[2] > 230 && first[0] < 25 && last[0] > 230 && last[2] < 25, "{first:?} {last:?}");
 
         // Noise is the hardest: it loses colours and frames, but not time.
-        let noise = film(40, 90, |frame, x, y| { let n = (frame * 7919 + x * 104_729 + y * 1_299_709).wrapping_mul(2_654_435_761); [(n >> 8) as u8, (n >> 16) as u8, (n >> 24) as u8, 255] });
+        let noise = film(40, 90, |frame, x, y| {
+            let n = (frame * 7919 + x * 104_729 + y * 1_299_709).wrapping_mul(2_654_435_761);
+            [(n >> 8) as u8, (n >> 16) as u8, (n >> 24) as u8, 255]
+        });
         let made = animated(&noise, 5000);
         assert!(made.is_none_or(|made| made.len() <= 5000 && read(&made).1 == 4500));
 

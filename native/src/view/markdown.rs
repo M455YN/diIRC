@@ -46,7 +46,14 @@ pub struct Writer<'a> {
 }
 
 impl<'a> Writer<'a> {
-    pub fn new(text: &'a str, key: impl Hash, me: Option<&'a str>, client: &'a Client, media: Option<&'a Media>, revealed: &'a HashSet<String>) -> Self {
+    pub fn new(
+        text: &'a str,
+        key: impl Hash,
+        me: Option<&'a str>,
+        client: &'a Client,
+        media: Option<&'a Media>,
+        revealed: &'a HashSet<String>,
+    ) -> Self {
         let mut hasher = DefaultHasher::new();
         (key, text).hash(&mut hasher);
         Self { text, me, client, media, revealed, key: hasher.finish(), links: Vec::new(), has_text: false }
@@ -112,7 +119,9 @@ impl<'a> Writer<'a> {
                 let mark = number.as_ref().map_or("•".to_string(), |number| format!("{number}."));
                 let mark = text(mark).size(style.size).line_height(LINE).color(colors().muted);
                 let indent = 24.0 * (*depth).min(8) as f32;
-                row![space().width(indent), container(mark).width(24).align_right(24), self.pieces(pieces, style, Vec::new())].spacing(6).into()
+                row![space().width(indent), container(mark).width(24).align_right(24), self.pieces(pieces, style, Vec::new())]
+                    .spacing(6)
+                    .into()
             }
             Block::Code(language, code) => {
                 self.has_text = true;
@@ -155,7 +164,11 @@ impl<'a> Writer<'a> {
         };
         let dress = |span: Span| {
             let span = span.font(font).underline(look.underline).strikethrough(look.strike);
-            if look.bold { span.color(colors().title) } else { span }
+            if look.bold {
+                span.color(colors().title)
+            } else {
+                span
+            }
         };
         if part.is_empty() {
             return Vec::new();
@@ -171,7 +184,12 @@ impl<'a> Writer<'a> {
         }
         if look.code {
             let edge = border::rounded(4).width(1).color(colors().line);
-            let span = dress(Span::new(part.to_string())).size(13).color(colors().code_text).background(colors().code).border(edge).padding([1, 4]);
+            let span = dress(Span::new(part.to_string()))
+                .size(13)
+                .color(colors().code_text)
+                .background(colors().code)
+                .border(edge)
+                .padding([1, 4]);
             // The padding is painted over the neighbours, so thin spaces make room for it.
             return vec![Span::new("\u{2009}"), span, Span::new("\u{2009}")];
         }
@@ -207,7 +225,11 @@ impl<'a> Writer<'a> {
         if let Some(spoiler) = spoiler {
             let shown = |span: Span| {
                 let span = span.background(colors().solid.scale_alpha(0.4)).border(border::rounded(3));
-                if span.link.is_some() { span } else { span.link(spoiler.clone()) }
+                if span.link.is_some() {
+                    span
+                } else {
+                    span.link(spoiler.clone())
+                }
             };
             spans = spans.into_iter().map(shown).collect();
         }
@@ -237,7 +259,9 @@ fn chat_line(mut spans: Vec<Span>, style: Style) -> Element<'static, Message> {
 
 // shortcut: one colour for all code; add a highlighter when that is not enough.
 fn code_block(language: &str, code: &str) -> Element<'static, Message> {
-    let copy = row![icon(COPY, 12.0, colors().muted), text(t("Copy code", "Kopiuj kod")).size(11).color(colors().muted)].spacing(4).align_y(Center);
+    let copy = row![icon(COPY, 12.0, colors().muted), text(t("Copy code", "Kopiuj kod")).size(11).color(colors().muted)]
+        .spacing(4)
+        .align_y(Center);
     let copy = button(copy).padding([3, 6]).style(flat(None, 4.0)).on_press(Message::CopyText(code.to_string()));
     let language = if language.is_empty() { t("CODE", "KOD").to_string() } else { language.to_uppercase() };
     let header = row![text(language).size(10).font(SEMIBOLD).color(colors().muted).width(Fill), copy].align_y(Center);
@@ -248,5 +272,8 @@ fn code_block(language: &str, code: &str) -> Element<'static, Message> {
         chat_line(vec![Span::new(line).font(Font::MONOSPACE)], style)
     });
     let content = column![header, container(column(lines)).padding([8, 12])];
-    container(content).padding(1).style(|_| container::background(colors().code).border(border::rounded(8).width(1).color(colors().edge))).into()
+    container(content)
+        .padding(1)
+        .style(|_| container::background(colors().code).border(border::rounded(8).width(1).color(colors().edge)))
+        .into()
 }

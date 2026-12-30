@@ -171,7 +171,8 @@ impl<Message> Widget<Message, Theme, Renderer> for ChatText<'_, Message> {
                 for area in paragraph.span_bounds(index) {
                     let position = area.position() - Vector::new(span.padding.left, span.padding.top);
                     let size = area.size() + Size::new(span.padding.x(), span.padding.y());
-                    let quad = renderer::Quad { bounds: Rectangle::new(position, size) + origin, border: highlight.border, ..Default::default() };
+                    let quad =
+                        renderer::Quad { bounds: Rectangle::new(position, size) + origin, border: highlight.border, ..Default::default() };
                     renderer.fill_quad(quad, highlight.background);
                 }
             }
