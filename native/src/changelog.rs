@@ -7,6 +7,7 @@ use iced::Task;
 use semver::Version;
 use serde_json::Value;
 
+use crate::servers::Channel;
 use crate::settings::Looking;
 use crate::update::{self, Release};
 use crate::view::t;
@@ -63,7 +64,7 @@ impl App {
             });
             window.loading = Some(Instant::now());
             window.error = None;
-            return Task::perform(load(), |result| Message::Changelog(Do::Loaded(result)));
+            return Task::perform(load(self.client.channel == Channel::Official), |result| Message::Changelog(Do::Loaded(result)));
         }
         // Answers may come after the window was closed.
         let Some(window) = &mut self.changelog else { return Task::none() };
@@ -88,7 +89,7 @@ impl App {
             }
             Do::Look => {
                 window.looking = Looking::Now;
-                return Task::perform(update::check_now(), |result| Message::Changelog(Do::Looked(result)));
+                return Task::perform(update::check_now(self.client.clone()), |result| Message::Changelog(Do::Looked(result)));
             }
             Do::Looked(Ok(Some(release))) => {
                 window.looking = Looking::No;
@@ -106,8 +107,11 @@ impl App {
     }
 }
 
-async fn load() -> Result<Vec<Notes>, String> {
+async fn load(only_official: bool) -> Result<Vec<Notes>, String> {
     let client = update::client()?;
+    if only_official {
+        return Ok(merge(Vec::new(), from_gist(&fetch(&client, OFFICIAL).await?)));
+    }
     let (own, official) = iced::futures::future::join(fetch(&client, RELEASES), fetch(&client, OFFICIAL)).await;
     // The notes of the original project are only an addition.
     Ok(merge(from_releases(&own?), official.map(|gist| from_gist(&gist)).unwrap_or_default()))

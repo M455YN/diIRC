@@ -21,7 +21,7 @@ pub fn view<'a>(window: &'a Window, client: &'a Client, media: &'a Media, reveal
     ];
     let outcome = match &window.looking {
         Looking::Done(Ok(())) => Some(text(t("You are up to date", "Masz najnowszą wersję")).color(colors().online)),
-        Looking::Done(Err(_)) => Some(text(t("Update check failed", "Nie udało się sprawdzić aktualizacji")).color(ROSE)),
+        Looking::Done(Err(error)) => Some(text(error).color(ROSE).wrapping(WRAP)),
         _ => None,
     };
     let look = if let Some(release) = &window.found {
@@ -37,7 +37,7 @@ pub fn view<'a>(window: &'a Window, client: &'a Client, media: &'a Media, reveal
     let refresh = button(refresh).padding(8).style(flat(None, 8.0)).on_press_maybe(again.clone());
     let refresh = tooltip(refresh, tip_box(t("Refresh release notes", "Odśwież zmiany")), tooltip::Position::Bottom);
     let close = button(icon(X, 16.0, colors().muted)).padding(8).style(flat(None, 8.0)).on_press(Message::Cancel);
-    let header = row![sign, container(names).width(Fill)].push(outcome.map(|text| text.size(12))).push(look).push(refresh).push(close);
+    let header = row![sign, container(names).width(Fill)].push(outcome.map(|text| container(text.size(12)).max_width(220))).push(look).push(refresh).push(close);
     let header = container(header.spacing(12).align_y(Center)).padding([16, 24]);
 
     let middle = |content: iced::widget::Column<'a, Message>| container(content.spacing(12).align_x(Center)).center(Fill).padding(24).into();

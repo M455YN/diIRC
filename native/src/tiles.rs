@@ -7,9 +7,9 @@ use std::collections::HashSet;
 use std::mem;
 use std::path::Path;
 
-use iced::widget::pane_grid::{Axis, Configuration, Direction, DragEvent, Node, Pane, ResizeEvent, State};
+use iced::widget::pane_grid::{Axis, Configuration, Direction, DragEvent, Edge, Node, Pane, Region, ResizeEvent, State, Target};
 use iced::widget::operation;
-use iced::{Size, Task};
+use iced::{Point, Rectangle, Size, Task};
 use serde::{Deserialize, Serialize};
 
 use crate::composer::Composer;
@@ -44,8 +44,16 @@ pub struct Tiles {
     /// While a divider is dragged nothing is written.
     resizing: bool,
     saved: Option<Saved>,
+    pub lifted: Option<Lifted>,
     /// Shown where nothing was written yet.
     pub blank: Composer,
+}
+
+/// A conversation dragged from the list, and where the pointer is.
+pub struct Lifted {
+    server: usize,
+    pub name: String,
+    pub at: Point,
 }
 
 #[derive(Debug, Clone)]
@@ -61,6 +69,10 @@ pub enum Do {
     Resize(ResizeEvent),
     /// Opens a conversation of the open server in a new tile.
     Beside(String),
+    /// Drags a conversation of the server with this index from the list.
+    Lift(usize, String, Point),
+    /// Lets it go where the pointer is.
+    Drop,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -113,7 +125,7 @@ impl Saved {
 impl Default for Tiles {
     fn default() -> Self {
         let (grid, focused) = State::new(Tile::default());
-        Self { grid, focused, beside: false, resizing: false, saved: None, blank: Composer::default() }
+        Self { grid, focused, beside: false, resizing: false, saved: None, lifted: None, blank: Composer::default() }
     }
 }
 
@@ -162,6 +174,64 @@ impl App {
         let panel = |panel, width, shown: bool| if shown && !self.hidden.contains(&panel) { width } else { 0.0 };
         let width = self.size.width - panel(Panel::Servers, 72.0, true) - panel(Panel::Channels, 240.0, true) - panel(Panel::Users, 240.0, has_users);
         Size::new(width, self.size.height - HEADER)
+    }
+
+    /// The tile and its part under a point of the window, and what a conversation dropped there would take.
+    /// The parts are those of the pane grid.
+    pub fn drop_place(&self, at: Point) -> Option<(Pane, Region, Rectangle)> {
+        let panel = |panel, width| if self.hidden.contains(&panel) { 0.0 } else { width };
+        let origin = Point::new(panel(Panel::Servers, 72.0) + panel(Panel::Channels, 240.0), HEADER);
+        let regions = self.tiles.grid.layout().pane_regions(GAP, LEAST, self.chat_size());
+        let (pane, tile) = regions.into_iter().map(|(pane, tile)| (pane, tile + (origin - Point::ORIGIN))).find(|(_, tile)| tile.contains(at))?;
+        let (x, y) = ((at.x - tile.x) / tile.width, (at.y - tile.y) / tile.height);
+        let (width, height) = (tile.width / 2.0, tile.height / 2.0);
+        const THIRD: f32 = 1.0 / 3.0;
+        let (region, part) = if x < THIRD {
+            (Region::Edge(Edge::Left), Rectangle { width, ..tile })
+        } else if x > 2.0 * THIRD {
+            (Region::Edge(Edge::Right), Rectangle { x: tile.x + width, width, ..tile })
+        } else if y < THIRD {
+            (Region::Edge(Edge::Top), Rectangle { height, ..tile })
+        } else if y > 2.0 * THIRD {
+            (Region::Edge(Edge::Bottom), Rectangle { y: tile.y + height, height, ..tile })
+        } else {
+            (Region::Center, tile)
+        };
+        Some((pane, region, part))
+    }
+
+    /// Puts a conversation from the list into a tile, or beside it. One that is on screen already moves there.
+    fn drop_lifted(&mut self) -> Task<Message> {
+        let Some(Lifted { server, name, at }) = self.tiles.lifted.take() else { return Task::none() };
+        let (Some((target, region, _)), Some(session)) = (self.drop_place(at), self.sessions.get(server)) else { return Task::none() };
+        let place = (session.server.id.clone(), name.to_lowercase());
+        // It can be gone since the drag began.
+        if !self.has_place(&place) {
+            return Task::none();
+        }
+        let shown = self.tiles.find(&place);
+        let grid = &mut self.tiles.grid;
+        let pane = if let Some(pane) = shown {
+            if pane != target {
+                grid.drop(pane, Target::Pane(target, region));
+            }
+            self.focus_tile(pane);
+            return operation::focus(INPUT_ID);
+        } else if let Region::Edge(edge) = region {
+            let axis = if matches!(edge, Edge::Left | Edge::Right) { Axis::Vertical } else { Axis::Horizontal };
+            let Some((new, _)) = grid.split(axis, target, Tile { place, away: None }) else { return Task::none() };
+            if matches!(edge, Edge::Left | Edge::Top) {
+                grid.swap(new, target);
+            }
+            new
+        } else {
+            if let Some(tile) = grid.get_mut(target) {
+                *tile = Tile { place, away: None };
+            }
+            target
+        };
+        self.focus_tile(pane);
+        self.show_opened()
     }
 
     /// How to split the tile with the focus: along its longer side when both halves are big enough.
@@ -298,6 +368,9 @@ impl App {
                 self.tiles.grid.resize(split, ratio);
                 self.tiles.resizing = true;
             }
+            Do::Lift(server, name, at) if !self.is_covered() => self.tiles.lifted = Some(Lifted { server, name, at }),
+            Do::Lift(..) => {}
+            Do::Drop => return self.drop_lifted(),
             Do::Beside(name) => {
                 self.tiles.beside = true;
                 return self.handle(Message::Open(self.active, name));
@@ -377,6 +450,28 @@ mod tests {
         assert_eq!((layout(&again), again.active, again.tiles.current().place.1.as_str()), (layout(&app), 1, "#x"));
         // Leaving a channel closes its tile; closing a tile does not leave the channel.
         send(&mut again, Message::Open(0, "#a".into()));
+        // Dragged from the list: to an edge of a tile, then to the middle of another one.
+        let near = |app: &App, name: &str, x: f32, y: f32| {
+            let tile = app.tiles.find(&("s".into(), name.into())).unwrap();
+            let part = app.tiles.grid.layout().pane_regions(GAP, LEAST, app.chat_size())[&tile];
+            Point::new(312.0 + part.x + part.width * x, HEADER + part.y + part.height * y)
+        };
+        let drag = |app: &mut App, name: &str, at| [Do::Lift(0, name.into(), at), Do::Drop].into_iter().for_each(|action| drop(app.update(Message::Tile(action))));
+        let mut moved = App::load(root.clone());
+        let at = near(&moved, "#b", 0.1, 0.5);
+        drag(&mut moved, "#c", at);
+        let (b, c) = (near(&moved, "#b", 0.0, 0.0), near(&moved, "#c", 0.0, 0.0));
+        assert_eq!((names(&moved).len(), moved.sessions[0].model.active.as_str(), c.x < b.x && c.y == b.y), (4, "#c", true));
+        let at = near(&moved, "#a", 0.5, 0.9);
+        drag(&mut moved, "#c", at);
+        let (a, c) = (near(&moved, "#a", 0.0, 0.0), near(&moved, "#c", 0.0, 0.0));
+        assert_eq!((names(&moved).len(), a.x == c.x && a.y < c.y), (4, true), "moved, not shown twice");
+        send(&mut moved, Message::Tile(Do::Close(None)));
+        let at = near(&moved, "#b", 0.5, 0.5);
+        drag(&mut moved, "#c", at);
+        assert!(names(&moved).len() == 3 && !names(&moved).contains(&"#b".into()), "takes its place");
+        drag(&mut moved, "#b", Point::new(100.0, 300.0));
+        assert_eq!((names(&moved).len(), moved.tiles.lifted.is_none()), (3, true), "let go over the list");
         again.sessions[0].model.close("#a");
         send(&mut again, Message::Retry);
         assert!(names(&again).len() == 2 && !names(&again).iter().any(|name| name == "#a" || name == SERVER));

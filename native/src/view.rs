@@ -44,6 +44,7 @@ use crate::{dates, events, update};
 use crate::reactions;
 use crate::channels::Do;
 use crate::tiles;
+use crate::drag::draggable;
 use crate::reply::{self, Reply};
 use crate::{App, Card, Link, Message, Offer, Over, Panel, Person, Prompt, Rule, Session, Viewer, FOUND_ID, LINES_ID, NEW_ID, PERSON_ID, PROMPT_ID};
 
@@ -313,6 +314,7 @@ impl App {
             let has_users = !session.model.buffers[&session.model.active].members.is_empty();
             search::popup(window, popup, if has_users { 52.0 } else { 12.0 })
         }));
+        layers = layers.push(self.tiles.lifted.as_ref().map(|lifted| self.lifted(lifted)));
         if let Some(form) = &self.form {
             layers = layers.push(sheet(form.view(self), session.is_some()));
             if form.closing {
@@ -567,7 +569,9 @@ impl App {
         }
         let actions = actions.push(action(X, Message::Leave, label));
         let content = hover(stack![entry, mark], container(actions).align_right(Fill).center_y(Fill).padding(padding::right(8)));
-        mouse_area(content).on_right_press(Message::Channel(Do::Menu(buffer.name.clone()))).into()
+        let content = mouse_area(content).on_right_press(Message::Channel(Do::Menu(buffer.name.clone())));
+        let index = self.active;
+        draggable(content, move |at| Message::Tile(tiles::Do::Lift(index, key.into(), at)), Message::Tile(tiles::Do::Drop))
     }
 
     fn header<'a>(&'a self, session: &'a Session, buffer: &'a Buffer) -> Element<'a, Message> {
@@ -644,6 +648,17 @@ impl App {
             ));
         }
         container(header).padding([0, 12]).center_y(46).into()
+    }
+
+    /// Shows where a conversation dragged from the list would go.
+    fn lifted<'a>(&'a self, lifted: &'a tiles::Lifted) -> Element<'a, Message> {
+        let part = self.drop_place(lifted.at).map(|(_, _, part)| {
+            let part_style = |_: &Theme| container::background(INDIGO.scale_alpha(0.25)).border(border::width(2).color(INDIGO));
+            container(container(space()).width(part.width).height(part.height).style(part_style)).padding(padding::left(part.x).top(part.y))
+        });
+        let name = self.sessions.get(self.active).and_then(|session| session.model.buffers.get(&lifted.name)).map_or(lifted.name.as_str(), |buffer| title(&buffer.name));
+        let label = container(tip_box(name)).padding(padding::left(lifted.at.x + 12.0).top(lifted.at.y + 12.0));
+        stack![space().width(Fill).height(Fill)].push(part).push(label).into()
     }
 
     /// The open conversation, among others when there are several tiles.
@@ -1424,8 +1439,7 @@ impl Offer {
         } else {
             buttons = buttons.push(secondary(t("Remind me later", "Przypomnij mi później")).on_press(Message::Cancel));
             if self.error.is_some() {
-                let page = format!("{}/latest", update::RELEASES);
-                buttons = buttons.push(secondary(t("Open the website", "Otwórz stronę")).on_press(Message::Link(page)));
+                buttons = buttons.push(secondary(t("Open the website", "Otwórz stronę")).on_press(Message::Link(self.release.page().into())));
             }
             buttons = buttons.push(primary(t("Update now", "Aktualizuj teraz")).on_press(Message::InstallUpdate));
         }

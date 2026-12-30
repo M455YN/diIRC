@@ -9,7 +9,7 @@ use serde_json::{json, Map, Value};
 use crate::alerts::{Channels, Rules, Tone};
 use crate::media;
 use crate::reply::Mode;
-use crate::servers::{self, Client, Colors, Completion, Dates, Header, Host, Language, Motd, Names, Server, Status, Updates};
+use crate::servers::{self, Channel, Client, Colors, Completion, Dates, Header, Host, Language, Motd, Names, Server, Status, Updates};
 use crate::view::t;
 
 const FORMAT: &str = "luna-irc-export";
@@ -25,6 +25,7 @@ const COLORS: Table<Colors> = &[("system", Colors::System), ("light", Colors::Li
 const LANGUAGES: Table<Language> = &[("system", Language::System), ("en", Language::English), ("pl", Language::Polish)];
 const STATUS: Table<Status> = &[("always", Status::Always), ("on_error", Status::Problems), ("disabled", Status::Never)];
 const UPDATES: Table<Updates> = &[("auto", Updates::Install), ("ask", Updates::Ask), ("disabled", Updates::Off)];
+const SOURCES: Table<Channel> = &[("official", Channel::Official), ("skipahead", Channel::Skipahead), ("custom", Channel::Custom), ("default", Channel::Skipahead)];
 const HOSTS: Table<Host> = &[("disabled", Host::Disabled), ("litterbox", Host::Litterbox), ("pomf", Host::Pomf)];
 const HOURS: Table<u8> = &[("1h", 1), ("12h", 12), ("24h", 24), ("72h", 72)];
 const COMPLETIONS: Table<Completion> = &[
@@ -236,6 +237,10 @@ fn settings(client: &Client, rules: Rules, trusted: &BTreeSet<String>, passwords
         },
         "urlAuthRules": headers.collect::<Vec<_>>(),
         "autoUpdateMode": name(UPDATES, &client.updates),
+        "updateSourceMode": name(SOURCES, &client.channel),
+        "customUpdateUrl": client.custom_update_url,
+        "customUpdatePubkey": client.custom_update_key,
+        "updateChannelSwitchPending": client.channel_switched,
         "notificationSettings": {
             "soundEnabled": rules.sound,
             "soundPreset": name_or_default(TONES, rules.tone),
@@ -276,6 +281,7 @@ impl Import {
             ("sortDmByRecent", &mut client.recent_first),
             ("sortDmByUnread", &mut client.unread_first),
             ("enableMarkdown", &mut client.markdown),
+            ("updateChannelSwitchPending", &mut client.channel_switched),
             ("enableFormattingPreview", &mut client.draft_preview),
             ("enableCommandSuggestions", &mut client.command_hints),
             ("sendTypingNotifications", &mut client.send_typing),
@@ -302,6 +308,8 @@ impl Import {
             ("customDateFormat", &mut client.custom_date),
             ("customNickCompletionFormat", &mut client.custom_completion),
             ("quitMessage", &mut client.quit),
+            ("customUpdateUrl", &mut client.custom_update_url),
+            ("customUpdatePubkey", &mut client.custom_update_key),
             ("defaultAwayReason", &mut client.away),
         ] {
             set(value, text(&file[key]));
@@ -312,6 +320,7 @@ impl Import {
         set(&mut client.replies, find(REPLIES, &file["defaultReplyMode"]));
         set(&mut client.motd, find(MOTD, &file["globalMotdPolicy"]));
         set(&mut client.updates, find(UPDATES, &file["autoUpdateMode"]));
+        set(&mut client.channel, find(SOURCES, &file["updateSourceMode"]));
         set(&mut client.emoji_size, file["jumbojiSize"].as_u64().map(|size| size.min(64) as u8));
         set(&mut client.alphabetical, file["dmSortOrder"].as_str().map(|order| order == "alphabetical"));
         if let Some(pattern) = file["dateFormatPreset"].as_str() {
@@ -471,6 +480,10 @@ mod tests {
             motd: Motd::Never,
             headers: vec![Header { url: "https://a/".into(), name: "X".into(), value: "secret".into() }],
             updates: Updates::Off,
+            channel: Channel::Custom,
+            custom_update_url: "https://c/latest.json".into(),
+            custom_update_key: "RW".into(),
+            channel_switched: true,
             uploads: servers::Uploads { to: Host::Pomf, hours: 72, pomf: "https://b/up".into() },
             ..Client::default()
         };

@@ -241,6 +241,15 @@ pub enum Updates {
     Off,
 }
 
+/// Where new versions come from.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub enum Channel {
+    Official,
+    /// The one this program is published on.
+    Skipahead,
+    Custom,
+}
+
 /// A header sent only to addresses that start with `url`, for images behind a password.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct Header {
@@ -303,6 +312,12 @@ pub struct Client {
     pub headers: Vec<Header>,
 
     pub updates: Updates,
+    pub channel: Channel,
+    pub custom_update_url: String,
+    /// The public key of Minisign that signs those versions; empty for that of this program.
+    pub custom_update_key: String,
+    /// The channel was changed and nothing was installed since, so its newest version is offered even when it is older.
+    pub channel_switched: bool,
 
     /// Whether other Lunas are told about this one, which the features below need.
     pub announce: bool,
@@ -386,6 +401,10 @@ impl Default for Client {
             uploads: Uploads::default(),
             headers: Vec::new(),
             updates: Updates::Ask,
+            channel: Channel::Skipahead,
+            custom_update_url: String::new(),
+            custom_update_key: String::new(),
+            channel_switched: false,
             announce: true,
             avatars: false,
             forward: false,

@@ -10,9 +10,18 @@ use minisign_verify::{PublicKey, Signature};
 use reqwest::{Client, StatusCode};
 use semver::Version;
 
-pub const RELEASES: &str = "https://github.com/M455YN/diIRC/releases";
+use crate::servers::{Channel, Client as Settings, Updates};
+use crate::view::t;
+
+const RELEASES: &str = "https://github.com/M455YN/diIRC/releases";
 /// Signs both clients: the `skipahead` key in `src/lib/update-service.ts`.
 const KEY: &str = "RWSfd2KQniJf6k545hMCN8kxsw1cJlkUMGfOG+wQjRWbcoTHGZWt7FK4";
+/// The channel of the original project, from `src-tauri/tauri.conf.json`.
+const OFFICIAL_MANIFEST: &str = "https://irc-update.a15-5fc.workers.dev/";
+const OFFICIAL_RELEASES: &str = "https://github.com/TheStami/diIRC/releases";
+const OFFICIAL_KEY: &str = "RWSpX2B0JirSrON1MuH7vvAcVkT2LwHY6840FOfMF3YlrDqVM9xywVeY";
+/// Where the manifest is in the releases of GitHub.
+const LATEST: &str = "/latest/download/latest.json";
 const MAX_BYTES: usize = 200 * 1024 * 1024;
 
 /// Set when the program should start again after its window is gone and its connections are closed.
@@ -23,6 +32,50 @@ pub struct Release {
     pub version: Version,
     pub notes: String,
     signature: String,
+    source: Source,
+}
+
+/// Where versions come from and who signs them.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Source {
+    manifest: String,
+    /// The releases on GitHub. Without them the files are next to the manifest.
+    releases: Option<String>,
+    key: String,
+}
+
+impl Source {
+    pub fn of(client: &Settings) -> Self {
+        let url = client.custom_update_url.trim();
+        match client.channel {
+            Channel::Official => Self { manifest: OFFICIAL_MANIFEST.into(), releases: Some(OFFICIAL_RELEASES.into()), key: OFFICIAL_KEY.into() },
+            Channel::Custom if !url.is_empty() => {
+                let key = client.custom_update_key.trim();
+                Self { manifest: url.into(), releases: url.strip_suffix(LATEST).map(Into::into), key: if key.is_empty() { KEY.into() } else { bare_key(key) } }
+            }
+            Channel::Skipahead | Channel::Custom => Self { manifest: format!("{RELEASES}{LATEST}"), releases: Some(RELEASES.into()), key: KEY.into() },
+        }
+    }
+
+    fn file(&self, version: &Version, name: &str) -> String {
+        match &self.releases {
+            Some(releases) => format!("{releases}/download/v{version}/{name}"),
+            None => format!("{}/{name}", self.manifest.rsplit_once('/').map_or("", |(folder, _)| folder)),
+        }
+    }
+}
+
+impl Release {
+    /// The page to download it by hand.
+    pub fn page(&self) -> &str {
+        self.source.releases.as_deref().unwrap_or(&self.source.manifest)
+    }
+}
+
+/// The Tauri client writes a key as the whole file with it in Base64.
+fn bare_key(key: &str) -> String {
+    let file = base64::engine::general_purpose::STANDARD.decode(key).ok().and_then(|file| String::from_utf8(file).ok());
+    file.as_deref().unwrap_or(key).trim().lines().last().unwrap_or_default().trim().to_string()
 }
 
 pub fn current() -> Version {
@@ -45,52 +98,54 @@ pub fn client() -> Result<Client, String> {
 }
 
 /// Looks for a newer version. Problems are not reported: without a network there is simply nothing to offer.
-/// `wanted` tells whether to look at all.
-pub async fn check(wanted: bool) -> Option<Release> {
+pub async fn check(settings: Settings) -> Option<Release> {
     // First the window and the connections. By now the replaced program has ended too.
     tokio::time::sleep(Duration::from_millis(2500)).await;
     if let Ok(exe) = std::env::current_exe() {
         let _ = std::fs::remove_file(beside(&exe, ".old"));
     }
-    if wanted { check_now().await.ok()? } else { None }
+    if settings.updates == Updates::Off { None } else { check_now(settings).await.ok()? }
 }
 
 /// Looks for a newer version when the user asks for it.
-pub async fn check_now() -> Result<Option<Release>, String> {
-    find(&client()?, RELEASES, &current()).await
+pub async fn check_now(settings: Settings) -> Result<Option<Release>, String> {
+    find(&client()?, Source::of(&settings), &current(), settings.channel_switched).await
 }
 
-async fn find(client: &Client, releases: &str, current: &Version) -> Result<Option<Release>, String> {
-    let Some(manifest) = get(client, &format!("{releases}/latest/download/latest.json")).await? else { return Ok(None) };
-    let manifest: serde_json::Value = serde_json::from_slice(&manifest).map_err(|error| error.to_string())?;
+/// `any` also takes an older version.
+async fn find(client: &Client, source: Source, current: &Version, any: bool) -> Result<Option<Release>, String> {
+    let failed = |error: String| format!("{}: {error}", t("The check failed", "Sprawdzenie nie powiodło się"));
+    let manifest = get(client, &source.manifest).await.and_then(|manifest| manifest.ok_or("404".into())).map_err(failed)?;
+    let manifest: serde_json::Value = serde_json::from_slice(&manifest).map_err(|error| failed(error.to_string()))?;
     let version = manifest["version"].as_str().unwrap_or_default().trim_start_matches('v');
-    let version = Version::parse(version).map_err(|error| error.to_string())?;
-    if version <= *current {
+    let version = Version::parse(version).map_err(|error| failed(error.to_string()))?;
+    if version == *current || version < *current && !any {
         return Ok(None);
     }
-    let Some(name) = file_name(&version) else { return Ok(None) };
-    // Missing when only the native client failed to build.
-    let Some(signature) = get(client, &format!("{releases}/download/v{version}/{name}.sig")).await? else { return Ok(None) };
-    let signature = String::from_utf8(signature).map_err(|error| error.to_string())?;
+    let missing = || format!("{} v{version}", t("There is no native Luna in", "Nie ma natywnej Luny w wersji"));
+    let name = file_name(&version).ok_or_else(missing)?;
+    // The official releases have only the Tauri client so far.
+    let signature = get(client, &format!("{}.sig", source.file(&version, &name))).await.map_err(failed)?.ok_or_else(missing)?;
+    let signature = String::from_utf8(signature).map_err(|error| failed(error.to_string()))?;
     // Without the marks of Markdown.
     let notes = manifest["notes"].as_str().unwrap_or_default().replace("**", "");
     let notes: Vec<_> = notes.lines().map(|line| line.trim_start_matches('#').trim_end()).collect();
-    Ok(Some(Release { version, notes: notes.join("\n").trim().to_string(), signature }))
+    Ok(Some(Release { version, notes: notes.join("\n").trim().to_string(), signature, source }))
 }
 
 /// Downloads the new version and puts it in the place of this program.
 pub async fn install(release: Release) -> Result<(), String> {
     let exe = std::env::current_exe().map_err(|error| error.to_string())?;
-    let program = download(&client()?, RELEASES, KEY, &release).await?;
+    let program = download(&client()?, &release).await?;
     replace(&exe, &program).map_err(|error| format!("{}: {error}", exe.display()))?;
     let _ = RESTART.set(exe);
     Ok(())
 }
 
-async fn download(client: &Client, releases: &str, key: &str, release: &Release) -> Result<Vec<u8>, String> {
+async fn download(client: &Client, release: &Release) -> Result<Vec<u8>, String> {
     let name = file_name(&release.version).ok_or("no version for this system")?;
-    let program = get(client, &format!("{releases}/download/v{}/{name}", release.version)).await?.ok_or("the file is missing")?;
-    verify(key, &program, &release.signature, &name)?;
+    let program = get(client, &release.source.file(&release.version, &name)).await?.ok_or("the file is missing")?;
+    verify(&release.source.key, &program, &release.signature, &name)?;
     Ok(program)
 }
 
@@ -169,6 +224,22 @@ mod tests {
     }
 
     #[test]
+    fn every_channel_has_its_own_place_and_key() {
+        let of = |channel, url: &str, key: &str| Source::of(&Settings { channel, custom_update_url: url.into(), custom_update_key: key.into(), ..Settings::default() });
+        let version = Version::parse("1.2.3").unwrap();
+        let own = of(Channel::Skipahead, "https://x/y.json", "k");
+        assert_eq!((own.key.as_str(), own.file(&version, "f")), (KEY, format!("{RELEASES}/download/v1.2.3/f")));
+        assert_eq!(of(Channel::Official, "", "").key, OFFICIAL_KEY);
+        assert_eq!(of(Channel::Custom, " ", ""), own, "nothing was entered yet");
+        let custom = of(Channel::Custom, "https://a.example/luna/latest.json", "");
+        assert_eq!((custom.key.as_str(), custom.file(&version, "f").as_str()), (KEY, "https://a.example/luna/f"));
+        assert_eq!(of(Channel::Custom, "https://github.com/a/b/releases/latest/download/latest.json", "").file(&version, "f"), "https://github.com/a/b/releases/download/v1.2.3/f");
+        // As the Tauri client writes it, and alone.
+        let file = "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IEFDRDIyQTI2NzQ2MDVGQTkKUldTcFgyQjBKaXJTck9OMU11SDd2dkFjVmtUMkx3SFk2ODQwRk9mTUYzWWxyRHFWTTl4eXdWZVkK";
+        assert_eq!((bare_key(file).as_str(), bare_key(OFFICIAL_KEY).as_str()), (OFFICIAL_KEY, OFFICIAL_KEY));
+    }
+
+    #[test]
     fn a_program_is_replaced_and_the_old_one_kept_until_the_next_start() {
         let folder = std::env::temp_dir().join(format!("luna-update-{}", crate::servers::new_id()));
         std::fs::create_dir_all(&folder).unwrap();
@@ -204,15 +275,25 @@ mod tests {
         });
         let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
         let client = Client::builder().no_proxy().build().unwrap();
-        let look = |releases: &str, current: &str| runtime.block_on(find(&client, releases, &Version::parse(current).unwrap()));
+        let look = |releases: &str, current: &str| {
+            let source = Source { manifest: format!("{releases}{LATEST}"), releases: Some(releases.into()), key: TEST_KEY.into() };
+            runtime.block_on(find(&client, source, &Version::parse(current).unwrap(), false))
+        };
         let release = look(&releases, "0.3.5-19").unwrap().unwrap();
         assert_eq!((release.version.to_string().as_str(), release.notes.as_str()), ("0.3.5-20", "Luna\n- Nowe"));
         assert!(look(&releases, "0.3.5-9").unwrap().is_some(), "20 is more than 9");
         for current in ["0.3.5-20", "0.3.5", "0.4.0-1"] {
             assert!(look(&releases, current).unwrap().is_none(), "{current}");
         }
-        assert!(look(&format!("{releases}/missing"), "0.3.5-19").unwrap().is_none());
+        assert!(look(&format!("{releases}/missing"), "0.3.5-19").is_err());
+        // After a change of the channel an older version is offered too, but never the same one.
+        let any = |current: &str| runtime.block_on(find(&client, release.source.clone(), &Version::parse(current).unwrap(), true)).unwrap().is_some();
+        assert!(any("0.4.0-1") && any("0.3.5-19") && !any("0.3.5-20"));
+        // A place without the native client says so.
+        let other = Source { releases: None, ..release.source.clone() };
+        let error = runtime.block_on(find(&client, other, &Version::parse("0.3.5-19").unwrap(), false)).unwrap_err();
+        assert!(error.ends_with("v0.3.5-20"), "{error}");
         // Signed by the right key, but for version 9.9.9-1.
-        assert!(runtime.block_on(download(&client, &releases, TEST_KEY, &release)).is_err());
+        assert!(runtime.block_on(download(&client, &release)).is_err());
     }
 }

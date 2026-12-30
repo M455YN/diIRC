@@ -198,8 +198,10 @@ impl App {
             Edit::ConfirmReset => return self.reset(),
             Edit::LookForUpdate => {
                 window.looking = Looking::Now;
-                return Task::perform(update::check_now(), |result| Message::Edit(Edit::Looked(result)));
+                return Task::perform(update::check_now(self.client.clone()), |result| Message::Edit(Edit::Looked(result)));
             }
+            // The channel was changed in the meantime.
+            Edit::Looked(_) if !matches!(window.looking, Looking::Now) => {}
             Edit::Looked(Ok(Some(release))) => {
                 window.looking = Looking::No;
                 self.settings = None;
@@ -234,6 +236,15 @@ impl App {
             let mut client = self.client.clone();
             let mut rules = self.alerts.own(&Scope::All);
             if file.apply(&mut client, &mut rules, &mut self.trusted) {
+                // A file from someone else must not choose where new programs come from.
+                let own = self.client.clone();
+                let client = Client {
+                    channel: own.channel,
+                    custom_update_url: own.custom_update_url,
+                    custom_update_key: own.custom_update_key,
+                    channel_switched: own.channel_switched,
+                    ..client
+                };
                 self.set_client(client);
                 problems.extend(self.error.take());
                 self.set_rules(&Scope::All, rules);

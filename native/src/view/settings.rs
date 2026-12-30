@@ -4,7 +4,7 @@ use iced::widget::{column, slider};
 
 use super::form::{action, found, labelled, lines, small, tabbed, top};
 use super::*;
-use crate::servers::{Completion, Dates, Header, Host, Language, Updates, Uploads};
+use crate::servers::{Channel, Completion, Dates, Header, Host, Language, Updates, Uploads};
 use crate::settings::{Edit, Looking, Tab, Transfer, Window};
 
 const TABS: [(Tab, Both, &[u8]); 6] = [
@@ -48,6 +48,7 @@ const PAGES: Both = Both("Fetch web page metadata", "Pobieraj metadane stron");
 const UPLOADS: Both = Both("File sharing provider", "Dostawca wysyłania plików");
 const HEADERS: Both = Both("Image read authorization (URL headers)", "Autoryzacja odczytu obrazów (nagłówki URL)");
 const LANGUAGE: Both = Both("Language", "Język");
+const CHANNEL: Both = Both("Update channel", "Kanał aktualizacji");
 const UPDATES: Both = Both("Software updates", "Aktualizacje oprogramowania");
 const PREVIOUS: Both = Both("Previous version", "Poprzednia wersja");
 const TRANSFER: Both = Both("Import and export", "Import i eksport");
@@ -55,7 +56,7 @@ const RESET_ALL: Both = Both("Restore factory settings", "Przywróć ustawienia 
 const ABOUT: Both = Both("About", "O programie");
 
 /// What the search field finds, and where it is.
-const SEARCH: [(Both, Tab); 41] = [
+const SEARCH: [(Both, Tab); 42] = [
     (COLORS, Tab::Look),
     (LAYOUTS, Tab::Look),
     (TILES_TITLE, Tab::Look),
@@ -93,6 +94,7 @@ const SEARCH: [(Both, Tab); 41] = [
     (LANGUAGE, Tab::App),
     (UPDATES, Tab::App),
     (Both("Check for updates", "Sprawdź aktualizacje"), Tab::App),
+    (CHANNEL, Tab::App),
     (PREVIOUS, Tab::App),
     (TRANSFER, Tab::App),
     (RESET_ALL, Tab::App),
@@ -312,12 +314,48 @@ impl Window {
         let version = container(text(format!("v{}", update::current())).size(12).font(Font::MONOSPACE).color(colors().link)).padding([3, 8]);
         let version = version.style(|_| container::background(INDIGO.scale_alpha(0.12)).border(border::rounded(4)));
         let title = row![icon(REFRESH, 16.0, INDIGO), text(UPDATES.get()).font(SEMIBOLD).color(colors().strong).width(Fill), version].spacing(8).align_y(Center);
+        let channels = vec![
+            (Channel::Official, "Official".to_string()),
+            (Channel::Skipahead, t("Skipahead (this build)", "Skipahead (ta wersja)").to_string()),
+            (Channel::Custom, t("Custom URL", "Niestandardowy URL").to_string()),
+        ];
+        let mut channel = column![
+            bar(Fill, 1, colors().edge, border::radius(0)),
+            row![icon(SERVERS, 16.0, INDIGO), text(CHANNEL.get()).font(SEMIBOLD).color(colors().strong)].spacing(8).align_y(Center),
+            small(t(
+                "Choose where updates come from. After switching, the next check offers that channel's latest build.",
+                "Wybierz źródło aktualizacji. Po zmianie kolejne sprawdzenie zaproponuje najnowszą wersję z tego kanału.",
+            )),
+            pick(channels, &client.channel, set!(client, channel)).width(Fill),
+        ]
+        .spacing(8);
+        channel = match client.channel {
+            Channel::Official => channel.push(small(t(
+                "Stable releases from the original diIRC project. They have no native Luna yet.",
+                "Stabilne wydania oryginalnego projektu diIRC. Nie ma w nich jeszcze natywnej Luny.",
+            ))),
+            Channel::Skipahead => channel.push(small(t(
+                "Early builds with features that are not in the official release yet.",
+                "Wczesne wersje z funkcjami, których nie ma jeszcze w oficjalnym wydaniu.",
+            ))),
+            Channel::Custom => channel
+                .push(field("https://example.com/latest.json", &client.custom_update_url).size(12).on_input(set!(client, custom_update_url)))
+                .push(small(t(
+                    "The HTTPS address of an update manifest (JSON). The files of the native Luna have to be next to it.",
+                    "Adres HTTPS manifestu aktualizacji (JSON). Pliki natywnej Luny muszą leżeć obok niego.",
+                )))
+                .push(field(t("Public key (optional)", "Klucz publiczny (opcjonalnie)"), &client.custom_update_key).size(12).on_input(set!(client, custom_update_key)))
+                .push(small(t(
+                    "The Minisign public key the releases are signed with. Leave empty to use the key of this build.",
+                    "Klucz publiczny Minisign, którym podpisywane są wydania. Zostaw puste, aby użyć klucza tej wersji.",
+                ))),
+        };
         let (label, look, outcome) = match &self.looking {
             Looking::Now => (t("Checking for updates...", "Sprawdzanie aktualizacji..."), None, None),
             Looking::Done(result) => {
                 let outcome = match result {
                     Ok(()) => text(t("You have the newest version.", "Masz najnowszą wersję.")).color(colors().online),
-                    Err(error) => text(format!("{}: {error}", t("The check failed", "Sprawdzenie nie powiodło się"))).color(ROSE),
+                    Err(error) => text(error).color(ROSE),
                 };
                 (t("Check for updates", "Sprawdź aktualizacje"), Some(Edit::LookForUpdate), Some(outcome.size(12).wrapping(WRAP)))
             }
@@ -349,7 +387,7 @@ impl Window {
                 pick(languages.into(), &client.language, set!(client, language)).width(Fill),
             ),
             group(Both("Updates", "Aktualizacje")),
-            setting(column![title, column(modes).spacing(8), look].spacing(12)),
+            setting(column![title, column(modes).spacing(8), channel, look].spacing(12)),
             group(PREVIOUS),
             setting(
                 column![

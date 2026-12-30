@@ -13,6 +13,7 @@ mod commands;
 mod composer;
 mod connection;
 mod dates;
+mod drag;
 mod emoji;
 mod events;
 mod extensions;
@@ -533,7 +534,7 @@ impl App {
         handover::remember_program(&servers::data_root());
         let mut app = Self::load(servers::data_root());
         let extensions = app.extensions.start_all();
-        let look = Task::perform(update::check(app.client.updates != Updates::Off), Message::Update);
+        let look = Task::perform(update::check(app.client.clone()), Message::Update);
         (app, Task::batch([look, extensions]))
     }
 
@@ -896,7 +897,15 @@ impl App {
         if client.colors == Colors::System && self.client.colors != Colors::System {
             self.system_light = view::system_is_light();
         }
+        let source = |client: &Client| (client.channel, client.custom_update_url.clone(), client.custom_update_key.clone());
+        let is_switched = source(&client) != source(&self.client);
         self.client = client;
+        if is_switched {
+            self.client.channel_switched = true;
+            if let Some(window) = &mut self.settings {
+                window.looking = settings::Looking::No;
+            }
+        }
         self.use_client();
         self.error = servers::save_client(&self.dir, &self.client).err().map(|error| format!("{}: {error}", t("Settings not saved", "Nie zapisano ustawień")));
         for index in (0..self.sessions.len()).filter(|_| names_changed) {
@@ -1235,6 +1244,7 @@ impl App {
         // Those inside of a tile come here again without it.
         let automatic = message.is_automatic() || matches!(message, Message::Tile(_));
         if !automatic {
+            self.tiles.lifted = None;
             self.over = None;
             self.moves += 1;
             self.card = None;
@@ -1599,7 +1609,10 @@ impl App {
                     return Task::perform(update::install(offer.release.clone()), Message::Installed);
                 }
             }
-            Message::Installed(Ok(())) => return iced::exit(),
+            Message::Installed(Ok(())) => {
+                self.set_client(Client { channel_switched: false, ..self.client.clone() });
+                return iced::exit();
+            }
             Message::Close => {
                 // What cannot be written now is tried again when this version closes the next time.
                 let _ = self.hand_over(false);
