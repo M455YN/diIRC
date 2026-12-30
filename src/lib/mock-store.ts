@@ -883,7 +883,7 @@ export const useMockStore = create<MockState>()(
       setEnableHighlights: (enabled) => set({ enableHighlights: enabled }),
       quitMessage: "",
       setQuitMessage: (message) => set({ quitMessage: message }),
-      warnExternalLinks: true,
+      warnExternalLinks: false,
       setWarnExternalLinks: (warn) => set({ warnExternalLinks: warn }),
       trustedLinkHosts: [],
       trustLinkHost: (host) => set((state) => ({ trustedLinkHosts: [...new Set([...state.trustedLinkHosts, host])] })),
@@ -3353,7 +3353,7 @@ export const useMockStore = create<MockState>()(
     {
       name: "diirc-store",
       storage: createDebouncedStorage(),
-      version: 6,
+      version: 7,
       partialize: (state) => ({
         ...state,
         messages: {},
@@ -3380,7 +3380,9 @@ export const useMockStore = create<MockState>()(
           channels: s.channels.filter((c) => !c.isTemporary),
         })),
       }),
-      migrate: (persistedState: any) => {
+      migrate: (persistedState: any, version: number) => {
+        // Since version 7 links open without a question; who wants it turns it on again.
+        if (version === 6) return { ...persistedState, warnExternalLinks: false };
         if (!persistedState || !Array.isArray(persistedState.servers)) {
           return {
             servers: [],
@@ -3462,6 +3464,7 @@ export const useMockStore = create<MockState>()(
           serverMediaCollapsePolicies: {},
           lastActiveChatPerServer: {},
           ...persistedState,
+          warnExternalLinks: false,
           jumbojiSize: typeof persistedState?.jumbojiSize === "number" ? persistedState.jumbojiSize : 42,
           servers: sanitizedServers,
           messages: {},

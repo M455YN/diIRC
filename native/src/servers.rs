@@ -306,6 +306,8 @@ pub struct Client {
     pub scroll_to_new: bool,
     pub motd: Motd,
 
+    /// Saved under a new name, so that the old default, on, does not stay.
+    #[serde(rename = "ask_before_links")]
     pub ask_links: bool,
     /// Whether links show what is behind them, which tells their sites the address of this computer.
     pub previews: bool,
@@ -401,7 +403,7 @@ impl Default for Client {
             ignored: Vec::new(),
             scroll_to_new: false,
             motd: Motd::Changed,
-            ask_links: true,
+            ask_links: false,
             previews: true,
             fold_images: false,
             motd_previews: false,
@@ -530,6 +532,9 @@ mod tests {
         let client = Client { previews: false, names: Names::RealName, ..Client::default() };
         save_client(&dir, &client).unwrap();
         assert_eq!(load_client(&dir), client);
+        // The question before links was on by default; the saved old value does not count.
+        std::fs::write(dir.join(CLIENT), r#"{"ask_links":true}"#).unwrap();
+        assert!(!load_client(&dir).ask_links);
 
         // Written by an earlier version.
         let old = r#"[{"id":"1","host":"h","port":1,"tls":true,"nick":"me","password":"","channels":[],"luna_logs":null,"previews":true,"connect":false}]"#;
