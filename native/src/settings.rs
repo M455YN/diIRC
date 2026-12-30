@@ -285,7 +285,7 @@ impl App {
         // Connections are told apart by this number.
         // Extensions keep running; they are removed one by one.
         let extensions = std::mem::replace(&mut self.extensions, crate::extensions::Extensions::load(&self.dir));
-        *self = Self { extensions, attempts: self.attempts, focused: self.focused, width: self.width, ..new };
+        *self = Self { extensions, attempts: self.attempts, focused: self.focused, size: self.size, ..new };
         Task::none()
     }
 

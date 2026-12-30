@@ -1,8 +1,10 @@
 use std::time::Duration;
 
 use futures::{channel::mpsc, SinkExt, Stream, StreamExt};
-use irc::client::prelude::{Capability, Client, Command, Config, Response};
+use irc::client::prelude::{Client, Command, Config, Response};
 use irc::client::Sender;
+
+use crate::negotiation::{self, Account, Negotiation};
 
 /// The longest `/wait` before the channels are joined.
 const MAX_WAIT: f32 = 30.0;
@@ -22,6 +24,9 @@ pub struct Settings {
     pub password: String,
     pub username: String,
     pub real_name: String,
+    /// Used to log in when there is a password for it.
+    pub account: String,
+    pub account_password: String,
     /// Commands run before the channels are joined, one per line.
     pub startup: String,
     pub channels: Vec<String>,
@@ -39,6 +44,8 @@ pub struct Update {
 pub enum Event {
     Ready(Sender),
     Received(Box<irc::proto::Message>),
+    /// Connected, but without the account.
+    NoLogin(String),
     Closed(String),
 }
 
@@ -57,6 +64,12 @@ pub fn connect(settings: &Settings) -> impl Stream<Item = Update> + use<> {
 
 async fn run(settings: Settings, output: &mut mpsc::Sender<Event>) -> irc::error::Result<()> {
     let some = |text: String| Some(text).filter(|text| !text.is_empty());
+    let password = settings.password.clone();
+    let name = if settings.account.is_empty() { settings.nick.clone() } else { settings.account };
+    let account = (!settings.account_password.is_empty()).then_some(Account { name, password: settings.account_password });
+    let nick = settings.nick.clone();
+    let or_nick = |text: &String| if text.is_empty() { nick.clone() } else { text.clone() };
+    let user = Command::USER(or_nick(&settings.username), "0".into(), or_nick(&settings.real_name));
     let mut client = Client::from_config(Config {
         alt_nicks: settings.other_nicks.into_iter().chain([format!("{}_", settings.nick)]).collect(),
         nickname: Some(settings.nick),
@@ -71,22 +84,27 @@ async fn run(settings: Settings, output: &mut mpsc::Sender<Event>) -> irc::error
         ..Config::default()
     })
     .await?;
-    client.send_cap_req(&[Capability::ServerTime])?;
-    // Asked for separately, because a server refuses all of a request or nothing.
-    client.send_cap_req(&[Capability::ExtendedJoin])?;
-    // For signs that someone is writing.
-    client.send_cap_req(&[Capability::Custom("message-tags")])?;
-    // For the ids of our own messages, by which others answer them.
-    client.send_cap_req(&[Capability::EchoMessage])?;
-    client.send_cap_req(&[Capability::AwayNotify])?;
-    client.send_cap_req(&[Capability::Custom("draft/message-redaction")])?;
-    client.identify()?;
+    // `Client::identify` ends the negotiation at once, which leaves no time to log in.
+    client.send(negotiation::start())?;
+    if !password.is_empty() {
+        client.send(Command::PASS(password))?;
+    }
+    client.send(Command::NICK(nick))?;
+    client.send(user)?;
+    let mut negotiation = Negotiation::new(account);
     let _ = output.send(Event::Ready(client.sender())).await;
 
     let mut stream = client.stream()?;
     let mut channels = Some(settings.channels);
     while let Some(message) = stream.next().await {
         let message = message?;
+        let next = negotiation.answer(&message.command);
+        for command in next.send {
+            client.send(command)?;
+        }
+        if let Some(problem) = next.problem {
+            let _ = output.send(Event::NoLogin(problem)).await;
+        }
         if let Some(channels) = channels.take_if(|_| matches!(message.command, Command::Response(Response::RPL_WELCOME, _))) {
             // On its own, so that waiting does not hold up what the server sends.
             tokio::spawn(start(client.sender(), settings.startup.clone(), channels));

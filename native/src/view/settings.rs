@@ -17,6 +17,7 @@ const TABS: [(Tab, Both, &[u8]); 6] = [
 ];
 
 const COLORS: Both = Both("Colors", "Kolory");
+const TILES_TITLE: Both = Both("Window layout", "Układ okna");
 const LAYOUTS: Both = Both("Message layout", "Układ wiadomości");
 const EMOJI: Both = Both("Enlarged emoji size (Jumboji)", "Powiększony rozmiar emoji (Jumboji)");
 const DATES: Both = Both("Date display format", "Format wyświetlania daty");
@@ -54,9 +55,10 @@ const RESET_ALL: Both = Both("Restore factory settings", "Przywróć ustawienia 
 const ABOUT: Both = Both("About", "O programie");
 
 /// What the search field finds, and where it is.
-const SEARCH: [(Both, Tab); 40] = [
+const SEARCH: [(Both, Tab); 41] = [
     (COLORS, Tab::Look),
     (LAYOUTS, Tab::Look),
+    (TILES_TITLE, Tab::Look),
     (EMOJI, Tab::Look),
     (NAMES_TITLE, Tab::Look),
     (DATES, Tab::Look),
@@ -454,6 +456,22 @@ fn look(client: &Client) -> Element<'_, Message> {
         ),
     ];
 
+    let window = |image, label, about, tiles| tile(image, label, about, client.tiles == tiles, Message::Client(Client { tiles, ..client.clone() }));
+    let windows = row![
+        window(
+            MESSAGE,
+            t("One conversation", "Jedna rozmowa"),
+            t("An opened conversation takes the place of the last one.", "Otwarta rozmowa zastępuje poprzednią."),
+            false,
+        ),
+        window(
+            TILES,
+            t("Tiles", "Kafelki"),
+            t("Every opened conversation gets its own tile. Drag its title to move it.", "Każda otwarta rozmowa ma swój kafelek. Przeciągnij jego tytuł, żeby go przenieść."),
+            true,
+        ),
+    ];
+
     // Below that the emoji would be smaller than the text.
     let size = slider(0..=64u8, client.emoji_size, move |size| {
         let emoji_size = if size == 0 { 0 } else { size.max(14) };
@@ -511,6 +529,7 @@ fn look(client: &Client) -> Element<'_, Message> {
         labelled(COLORS, tiles.spacing(8).height(108)),
         group(Both("Messages", "Wiadomości")),
         labelled(LAYOUTS, layouts.spacing(8).height(96)),
+        labelled(TILES_TITLE, windows.spacing(8).height(112)),
         card_with(
             SMILE,
             EMOJI.get(),

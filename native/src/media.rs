@@ -16,6 +16,7 @@ use image::{DynamicImage, ImageDecoder, ImageFormat, ImageReader, RgbaImage};
 use reqwest::dns::{Addrs, Name, Resolve, Resolving};
 use reqwest::header::{HeaderMap, HeaderName, HeaderValue, CONTENT_TYPE, REFERER};
 use crate::servers::Header;
+use crate::tiles::Place;
 
 use reqwest::{redirect, Client, StatusCode, Url};
 
@@ -217,10 +218,12 @@ pub struct Media {
     /// Images folded by the user.
     pub folded: HashSet<String>,
     clock: u64,
-    /// What is in or near the visible part of the open conversation.
+    /// What is in or near the visible part of the conversations on screen.
     near: HashSet<String>,
-    /// The server and the name of that conversation.
-    chat: (String, String),
+    /// The conversations on screen.
+    chats: Vec<Place>,
+    /// Grows when those change. Previews in the tiles that stay report again when it does.
+    pub turn: u64,
 }
 
 impl Media {
@@ -268,11 +271,16 @@ impl Media {
     }
 
     /// Nothing tells what goes out of sight together with the whole conversation.
-    pub fn opened(&mut self, server: &str, chat: &str) {
-        if (self.chat.0.as_str(), self.chat.1.as_str()) != (server, chat) {
-            self.chat = (server.to_string(), chat.to_string());
+    pub fn opened(&mut self, chats: Vec<Place>) {
+        if self.chats != chats {
+            self.chats = chats;
             self.near.clear();
-            self.reduce();
+            if self.chats.len() > 1 {
+                // Nothing is freed before the others have reported.
+                self.turn += 1;
+            } else {
+                self.reduce();
+            }
         }
     }
 
@@ -884,7 +892,7 @@ mod tests {
         let mut media = Media::default();
         let packed = |megabytes: usize| Packed { file: vec![0; megabytes * 1024 * 1024].into(), size: PREVIEW, corner: 0.0 };
         let picture = |megabytes| Content::Picture(Picture { handle: Handle::from_rgba(1, 1, vec![0; 4]), size: PREVIEW, bytes: MIN_PACKED_BYTES, packed: Some(packed(megabytes)) });
-        media.opened("s", "#a");
+        media.opened(vec![("s".into(), "#a".into())]);
         for name in ["a", "b", "c"] {
             assert!(matches!(media.show(name), Some(Source::Network)));
             assert!(media.show(name).is_none(), "already loading");
@@ -897,9 +905,9 @@ mod tests {
         media.hide("b");
         media.loaded("b".into(), picture(3));
         assert!(matches!(media.get("b"), Some(State::Dropped(..))), "out of sight again before it was ready");
-        media.opened("s", "#a");
+        media.opened(vec![("s".into(), "#a".into())]);
         assert!(matches!(media.get("a"), Some(State::Ready(_))), "still the same conversation");
-        media.opened("s", "#b");
+        media.opened(vec![("s".into(), "#b".into())]);
         assert!(matches!(media.get("c"), Some(State::Dropped(_, Some(_)))));
         assert!(matches!(media.get("a"), Some(State::Dropped(_, None))), "seen the longest ago");
         assert!(matches!(media.show("a"), Some(Source::Network)));

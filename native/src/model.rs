@@ -7,15 +7,19 @@ use std::time::{Duration, Instant};
 use chrono::{DateTime, Local, NaiveTime, TimeDelta};
 use irc::proto::{CapSubCommand, ChannelMode, Command, Message, Mode, Prefix, Response};
 
+mod catchup;
+
 use crate::alerts::Alert;
 use crate::bookmarks::Bookmark;
 use crate::ignore::is_ignored;
 use crate::markdown::NEWLINE;
 use crate::history::{Entry, History, SYSTEM};
+use crate::negotiation::{CHATHISTORY, READ_MARKER};
 use crate::reactions;
 use crate::reply::{self, Reply};
 use crate::servers::Names;
 use crate::view::t;
+use catchup::Support;
 
 /// Lines kept in memory per conversation; "Show older" adds as many again.
 // shortcut: Iced lays out every line, so a long history gets slower; virtualize the list to lift that.
@@ -114,6 +118,8 @@ pub struct Buffer {
     pub fresh: usize,
     /// Tells which conversation was opened first.
     pub opened: u64,
+    /// Up to when it was read, here or in another client, as far as the server knows. In the format of lines.
+    read: String,
     /// Who is writing here, and since when that is known.
     typing: Vec<(String, Instant)>,
 }
@@ -236,6 +242,9 @@ pub struct Model {
     pub active: String,
     /// Whether this server is on screen and the window is in use; if not, its active conversation collects unread messages too.
     pub visible: bool,
+    /// The conversations in tiles, by their lowercase names, when several are on screen, and whether the window is in use.
+    pub tiled: HashSet<String>,
+    pub in_use: bool,
     /// Keyed by the lowercase channel or nick.
     pub buffers: BTreeMap<String, Buffer>,
     /// The last problem with reading or writing the history.
@@ -272,6 +281,11 @@ pub struct Model {
     /// When the app last asked about someone.
     checked: HashMap<String, Instant>,
     pub whois: Option<Whois>,
+    /// What the app has to send to the server.
+    pub requests: Vec<Command>,
+    support: Support,
+    /// Whether the message being received is an older one that we asked for.
+    is_old: bool,
     history: History,
 }
 
@@ -281,6 +295,8 @@ impl Model {
             nick: nick.to_string(),
             active: SERVER.to_string(),
             visible: true,
+            tiled: HashSet::new(),
+            in_use: false,
             buffers: BTreeMap::new(),
             history_error: None,
             alert: None,
@@ -301,6 +317,9 @@ impl Model {
             away: HashMap::new(),
             checked: HashMap::new(),
             whois: None,
+            requests: Vec::new(),
+            support: Support::default(),
+            is_old: false,
             history,
         };
         model.buffer(SERVER).name = server.to_string();
@@ -332,6 +351,7 @@ impl Model {
 
     /// Forgets the old connection: the server will answer from the start.
     pub fn connecting(&mut self) {
+        self.begin_again();
         self.asked.clear();
         self.away.clear();
         self.checked.clear();
@@ -497,6 +517,7 @@ impl Model {
         let key = name.to_lowercase();
         if !self.buffers.contains_key(&key) {
             let lines = self.read_history(name, PAGE);
+            self.watch(name, true);
             self.opened += 1;
             self.buffers.insert(
                 key.clone(),
@@ -515,6 +536,7 @@ impl Model {
                     mentioned: false,
                     fresh: 0,
                     opened: self.opened,
+                    read: String::new(),
                     typing: Vec::new(),
                 },
             );
@@ -638,16 +660,42 @@ impl Model {
 
     /// The conversation on screen is being left: frees its older lines and forgets which ones were new.
     pub fn leave(&mut self) {
-        if let Some(left) = self.buffers.get_mut(&self.active) {
+        self.mark_read(true);
+        if !self.tiled.contains(&self.active) {
+            self.shorten(&self.active.clone());
+        }
+    }
+
+    fn shorten(&mut self, key: &str) {
+        if let Some(left) = self.buffers.get_mut(key) {
             left.limit = PAGE;
             left.lines.drain(..left.lines.len().saturating_sub(PAGE));
             left.fresh = 0;
         }
     }
 
+    pub fn set_tiled(&mut self, tiled: HashSet<String>) {
+        let before = std::mem::replace(&mut self.tiled, tiled);
+        for key in before.iter().filter(|key| **key != self.active && !self.tiled.contains(*key)).cloned().collect::<Vec<_>>() {
+            self.shorten(&key);
+        }
+        for key in self.tiled.iter().filter(|_| self.in_use) {
+            if let Some(buffer) = self.buffers.get_mut(key) {
+                (buffer.unread, buffer.mentioned) = (0, false);
+            }
+        }
+    }
+
+    /// Whether the user sees a conversation, given by its lowercase name.
+    fn is_on_screen(&self, key: &str) -> bool {
+        self.visible && self.active == key || self.in_use && self.tiled.contains(key)
+    }
+
     pub fn close(&mut self, name: &str) {
         let key = name.to_lowercase();
-        self.buffers.remove(&key);
+        if self.buffers.remove(&key).is_some() {
+            self.watch(name, false);
+        }
         if self.active == key {
             self.active = SERVER.to_string();
         }
@@ -724,6 +772,12 @@ impl Model {
         line.id.as_deref().filter(|_| is_ours && self.can_redact && !line.deleted)
     }
 
+    /// The author of a message that others know by its id, and what reactions know it by.
+    pub fn message(&self, chat: &str, id: &str) -> Option<(&str, u32)> {
+        let line = self.buffers.get(&chat.to_lowercase())?.lines.iter().rev().find(|line| line.id.as_deref() == Some(id))?;
+        Some((line.nick.as_deref()?, line.hash))
+    }
+
     /// The message with this number in the open conversation, to be answered.
     pub fn answer(&self, number: i64) -> Option<Reply> {
         let buffer = &self.buffers[&self.active];
@@ -757,7 +811,7 @@ impl Model {
     fn record(&mut self, target: &str, time: DateTime<Local>, entry: Entry) {
         // A bouncer replays old messages after every connection.
         // shortcut: only the loaded lines are compared; use message ids for replays longer than that.
-        if Local::now() - time > TimeDelta::seconds(10) {
+        if self.is_old || Local::now() - time > TimeDelta::seconds(10) {
             let new = Line::new(entry.clone());
             let is_same = |line: &Line| (&line.time, &line.nick, &line.text, line.action) == (&new.time, &new.nick, &new.text, new.action);
             if self.buffer(target).lines.iter().any(|line| is_same(line) || (line.id.is_some() && line.id == new.id)) {
@@ -775,13 +829,16 @@ impl Model {
     fn show(&mut self, target: &str, entry: Entry) {
         let line = self.line(entry);
         let from_other = line.nick.as_ref().is_some_and(|nick| !nick.eq_ignore_ascii_case(&self.nick)) && !line.ignored;
-        let is_active = self.visible && self.active == target.to_lowercase();
+        let is_active = self.is_on_screen(&target.to_lowercase());
+        let is_old = self.is_old;
         let buffer = self.buffer(target);
         let mut alert = None;
-        if from_other && !is_active {
+        // Read in another client before it came here.
+        let is_read = is_old && line.time <= buffer.read;
+        if from_other && !is_active && !is_read {
             buffer.unread += 1;
             buffer.mentioned |= line.mention;
-            if let (Some(sender), true) = (&line.nick, target != SERVER) {
+            if let (Some(sender), true) = (&line.nick, target != SERVER && !is_old) {
                 alert = Some(Alert { chat: buffer.name.clone(), sender: sender.clone(), text: line.text.clone(), mention: line.mention });
             }
         }
@@ -797,7 +854,8 @@ impl Model {
     }
 
     /// Feeds in one message from the server. The system lines are worded as in the logs of the Tauri client.
-    pub fn receive(&mut self, mut message: Message) {
+    pub fn receive(&mut self, message: Message) {
+        let Some(mut message) = self.hold(message) else { return };
         let time = message
             .tags
             .iter()
@@ -805,6 +863,7 @@ impl Model {
             .find(|tag| tag.0 == "time")
             .and_then(|tag| DateTime::parse_from_rfc3339(tag.1.as_deref()?).ok())
             .map(|time| time.with_timezone(&Local));
+        self.is_old = self.counts_as_old(&message, time);
         let time = match (time, &mut message.command) {
             (None, Command::PRIVMSG(_, text) | Command::NOTICE(_, text)) if self.znc_times => take_time(text),
             (time, _) => time,
@@ -851,7 +910,7 @@ impl Model {
                     tag.and_then(|tag| tag.1.clone()).filter(|id| !id.is_empty())
                 };
                 let id = tag(["msgid", "draft/msgid"]);
-                if is_me && self.take_echo(target, text, &id) {
+                if is_me && !self.is_old && self.take_echo(target, text, &id) {
                     return;
                 }
                 // Other CTCP requests are not messages; `luna` takes them.
@@ -880,6 +939,7 @@ impl Model {
                     let buffer = self.buffer(&channel);
                     buffer.invite_only = None;
                     buffer.modes.clear();
+                    self.entered(&channel, time);
                 }
                 self.buffer(&channel).members.insert(from.to_lowercase(), (String::new(), from.clone()));
                 self.push(&channel, time, None, format!("{from} has joined"));
@@ -988,6 +1048,9 @@ impl Model {
                         buffer.members = listing;
                     }
                 }
+                if let Some(channel) = args.get(1) {
+                    self.ask_missed(channel);
+                }
             }
             Command::Response(Response::RPL_TOPICWHOTIME, _) => {}
             Command::Response(Response::RPL_WHOREPLY, args) if args.len() > 7 => {
@@ -1019,6 +1082,19 @@ impl Model {
                     return;
                 }
                 match reply {
+                    Response::RPL_MONONLINE | Response::RPL_MONOFFLINE => {
+                        return self.seen(args.last().map_or("", String::as_str), reply == Response::RPL_MONONLINE);
+                    }
+                    Response::RPL_ENDOFMOTD | Response::ERR_NOMOTD => self.begun(time),
+                    Response::RPL_ISUPPORT => {
+                        for arg in &args {
+                            match arg.split_once('=').unwrap_or((arg, "")) {
+                                ("MONITOR", limit) => self.support.monitor = Some(limit.parse().unwrap_or(ALL)),
+                                ("CHATHISTORY", limit) => self.support.limit = limit.parse().ok(),
+                                _ => {}
+                            }
+                        }
+                    }
                     Response::RPL_MOTDSTART => self.motd.clear(),
                     Response::RPL_MOTD => {
                         let line = strip_irc_codes(args.last().map_or("", String::as_str));
@@ -1030,6 +1106,30 @@ impl Model {
                     _ => {}
                 }
                 self.push(SERVER, time, None, args.get(1..).unwrap_or_default().join(" "));
+            }
+            Command::BATCH(name, kind, args) => self.batch(&name, kind.as_ref(), args.as_ref()),
+            Command::CHGHOST(username, host) => {
+                if is_me {
+                    self.mask = username.len() + 1 + host.len();
+                }
+                self.addresses.insert(from.to_lowercase(), format!("{username}@{host}"));
+                self.people.entry(from.to_lowercase()).or_default().0 = username.trim_start_matches('~').to_string();
+            }
+            Command::Raw(name, args) if name == "SETNAME" => {
+                let name = strip_irc_codes(args.last().map_or("", |name| name.trim()));
+                self.people.entry(from.to_lowercase()).or_default().1 = name;
+            }
+            Command::Raw(name, args) if name == "MARKREAD" && args.len() > 1 => self.read_elsewhere(&args[0], &args[1]),
+            Command::Raw(name, args) if name == "CHATHISTORY" && args.len() > 1 && args[0] == "TARGETS" => self.missed_chat(&args[1], time),
+            Command::INVITE(nick, channel) if nick.eq_ignore_ascii_case(&self.nick) => {
+                if !self.ignores(&from) {
+                    let what = t("invites you to", "zaprasza Cię na");
+                    let how = t("To enter, write", "Żeby wejść, napisz");
+                    self.note(&self.active.clone(), format!("{from} {what} {channel}. {how}: /join {channel}"));
+                }
+            }
+            Command::INVITE(nick, channel) if self.buffers.contains_key(&channel.to_lowercase()) => {
+                self.push(&channel, time, None, format!("{from} invited {nick} to join {channel}"));
             }
             Command::AWAY(reason) => self.set_away(&from, reason.filter(|reason| !reason.is_empty())),
             // Answers that the irc crate has no name for.
@@ -1048,6 +1148,21 @@ impl Model {
                 let place = place.cloned().unwrap_or_else(|| self.active.clone());
                 self.note(&place, format!("{}: {}", t("Message not deleted", "Nie usunięto wiadomości"), args.last().map_or("", String::as_str)));
             }
+            // The standard replies of IRCv3.
+            Command::Raw(name, args) if matches!(name.as_str(), "FAIL" | "WARN" | "NOTE") && args.len() > 1 => {
+                let text = args.last().cloned().unwrap_or_default();
+                let place = match args[0].as_str() {
+                    "CHATHISTORY" => {
+                        self.no_history(&args[1..]);
+                        SERVER.to_string()
+                    }
+                    // Nothing that the user did.
+                    "MARKREAD" | "MONITOR" => SERVER.to_string(),
+                    _ if name == "NOTE" => SERVER.to_string(),
+                    _ => self.active.clone(),
+                };
+                self.note(&place, if args[0] == "*" { text } else { format!("{}: {text}", args[0]) });
+            }
             Command::Raw(name, args) if name == "TAGMSG" => {
                 let typing = message.tags.iter().flatten().find(|tag| tag.0 == "+typing");
                 let place = args.first().map(|target| if is_channel(target) { target } else { &from });
@@ -1061,6 +1176,8 @@ impl Model {
                 for names in [first, second].iter().flatten() {
                     self.can_redact |= names.split(' ').any(|name| name == "draft/message-redaction");
                     self.has_tags |= names.split(' ').any(|name| name == "message-tags");
+                    self.support.history |= names.split(' ').any(|name| name == CHATHISTORY);
+                    self.support.marks |= names.split(' ').any(|name| name == READ_MARKER);
                     self.has_echo |= names.split(' ').any(|name| name == "echo-message");
                 }
             }
@@ -1787,6 +1904,123 @@ mod tests {
         assert_eq!(second.buffers["#chan"].lines[1].text, "0");
         second.open(SERVER);
         assert_eq!(second.buffers["#chan"].lines.len(), PAGE);
+    }
+
+    /// Connects a model to a server that keeps the history, as if it had been away since `lines`.
+    fn returned(dir: &Dir) -> Model {
+        let mut model = model(dir, &JOINED);
+        receive(&mut model, "@time=2026-01-02T10:00:00.000Z;msgid=a1 :alice!a@h PRIVMSG #chan :before");
+        model.connecting();
+        for line in [
+            ":s CAP * ACK :draft/chathistory draft/read-marker message-tags",
+            ":s 005 me MONITOR=100 CHATHISTORY=2 :are supported",
+            "@time=2026-01-02T11:00:00.000Z :s 422 me :no motd",
+            "@time=2026-01-02T11:00:01.000Z :me!m@h JOIN #chan",
+        ] {
+            receive(&mut model, line);
+        }
+        model
+    }
+
+    fn asked(model: &mut Model) -> Vec<String> {
+        model.requests.drain(..).map(|command| String::from(&command)).collect()
+    }
+
+    fn texts(model: &Model, chat: &str) -> Vec<String> {
+        model.buffers[chat].lines.iter().filter(|line| line.nick.is_some()).map(|line| line.text.clone()).collect()
+    }
+
+    #[test]
+    fn missed_messages_come_in_order_and_in_pages() {
+        let dir = Dir::new();
+        let mut model = returned(&dir);
+        model.visible = false;
+        assert_eq!(asked(&mut model), ["CHATHISTORY TARGETS timestamp=2026-01-02T10:00:00.000Z timestamp=2026-01-02T11:00:00.000Z 2"]);
+        receive(&mut model, ":s 366 me #chan :end");
+        assert_eq!(asked(&mut model), ["CHATHISTORY BETWEEN #chan timestamp=2026-01-02T10:00:00.000Z timestamp=2026-01-02T11:00:01.000Z 2"]);
+        receive(&mut model, "@time=2026-01-02T11:00:02.000Z :alice!a@h PRIVMSG #chan :live");
+        assert_eq!(texts(&model, "#chan"), ["before"], "it waits for the older ones");
+        for line in [
+            ":s BATCH +1 chathistory #chan",
+            "@batch=1;time=2026-01-02T10:00:00.000Z;msgid=a1 :alice!a@h PRIVMSG #chan :before",
+            "@batch=1;time=2026-01-02T10:10:00.500Z;msgid=a2 :alice!a@h PRIVMSG #chan :one",
+            ":s BATCH -1",
+        ] {
+            receive(&mut model, line);
+        }
+        assert_eq!(asked(&mut model), ["CHATHISTORY BETWEEN #chan timestamp=2026-01-02T10:10:00.499Z timestamp=2026-01-02T11:00:01.000Z 2"]);
+        for line in [":s BATCH +2 chathistory #chan", "@batch=2;time=2026-01-02T10:20:00.000Z :me!m@h PRIVMSG #chan :two", ":s BATCH -2"] {
+            receive(&mut model, line);
+        }
+        assert_eq!(texts(&model, "#chan"), ["before", "one", "two", "live"]);
+        assert!(asked(&mut model).is_empty());
+        assert_eq!(model.buffers["#chan"].unread, 2, "ours does not count");
+    }
+
+    #[test]
+    fn nothing_waits_for_a_history_that_does_not_come() {
+        let dir = Dir::new();
+        for end in [":s FAIL CHATHISTORY INVALID_TARGET BETWEEN #chan :no", ""] {
+            let mut model = returned(&dir);
+            receive(&mut model, ":s 366 me #chan :end");
+            receive(&mut model, "@time=2026-01-02T11:00:02.000Z :alice!a@h PRIVMSG #chan :live");
+            if end.is_empty() { model.release() } else { receive(&mut model, end) }
+            assert_eq!(texts(&model, "#chan").last().unwrap(), "live");
+        }
+    }
+
+    #[test]
+    fn private_messages_from_the_time_away_open_their_chat_but_services_do_not() {
+        let dir = Dir::new();
+        let mut model = returned(&dir);
+        asked(&mut model);
+        receive(&mut model, ":s CHATHISTORY TARGETS Bob 2026-01-02T10:30:00.000Z");
+        receive(&mut model, ":s CHATHISTORY TARGETS NickServ 2026-01-02T10:30:00.000Z");
+        receive(&mut model, ":s CHATHISTORY TARGETS #chan 2026-01-02T10:30:00.000Z");
+        let sent = asked(&mut model);
+        assert_eq!(sent[..2], ["MARKREAD Bob", "MONITOR + Bob"]);
+        assert!(sent.len() == 3 && sent[2].starts_with("CHATHISTORY BETWEEN Bob timestamp=2026-01-02T10:00:00.000Z "), "{sent:?}");
+        receive(&mut model, ":s 731 me :bob");
+        assert_eq!(model.is_present("Bob"), Some(false));
+        receive(&mut model, ":s 730 me :Bob!b@h");
+        assert_eq!((model.is_present("bob"), model.is_present("ala")), (Some(true), None));
+    }
+
+    #[test]
+    fn what_was_read_elsewhere_is_not_new_and_reading_is_told() {
+        let dir = Dir::new();
+        let mut model = returned(&dir);
+        model.release();
+        model.visible = false;
+        receive(&mut model, "@time=2026-01-02T12:00:00.200Z :alice!a@h PRIVMSG #chan :me: one");
+        receive(&mut model, "@time=2026-01-02T12:00:05.000Z :alice!a@h PRIVMSG #chan :two");
+        let unread = model.buffers["#chan"].unread;
+        receive(&mut model, ":s MARKREAD #chan timestamp=2026-01-02T12:00:00.200Z");
+        assert_eq!((unread > 1, model.buffers["#chan"].unread), (true, 1));
+        receive(&mut model, ":s MARKREAD #chan *");
+        receive(&mut model, ":s MARKREAD #chan timestamp=2026-01-02T12:00:05.000Z");
+        assert_eq!((model.buffers["#chan"].unread, model.buffers["#chan"].mentioned), (0, false));
+        asked(&mut model);
+        model.visible = true;
+        model.mark_read(true);
+        assert!(asked(&mut model).is_empty(), "known already");
+        receive(&mut model, "@time=2026-01-02T12:00:09.000Z :alice!a@h PRIVMSG #chan :three");
+        model.mark_read(true);
+        model.mark_read(true);
+        assert_eq!(asked(&mut model), ["MARKREAD #Chan timestamp=2026-01-02T12:00:09.999Z"]);
+    }
+
+    #[test]
+    fn new_hosts_names_invitations_and_errors_are_told() {
+        let dir = Dir::new();
+        let mut model = model(&dir, &JOINED);
+        receive(&mut model, ":alice!a@h CHGHOST ~al new.host");
+        receive(&mut model, ":alice!al@new.host SETNAME :Alicja K");
+        assert_eq!((model.address("alice"), model.display_name("alice", Names::RealName)), (Some("al@new.host"), "Alicja K"));
+        for (line, part) in [(":alice!a@h INVITE me #secret", "/join #secret"), (":s FAIL JOIN X #a :Not today", "JOIN: Not today")] {
+            receive(&mut model, line);
+            assert!(model.buffers[&model.active].lines.back().unwrap().text.contains(part), "{part}");
+        }
     }
 
     #[test]

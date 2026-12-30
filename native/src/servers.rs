@@ -35,6 +35,9 @@ pub struct Server {
     /// The nick is used when these two are empty.
     pub username: String,
     pub real_name: String,
+    /// For logging in with SASL; the nick is used when only the password is there.
+    pub account: String,
+    pub account_password: String,
     pub channels: Vec<String>,
     /// The nicks of open private conversations.
     pub private: Vec<String>,
@@ -74,6 +77,8 @@ impl Default for Server {
             password: String::new(),
             username: String::new(),
             real_name: String::new(),
+            account: String::new(),
+            account_password: String::new(),
             channels: Vec::new(),
             private: Vec::new(),
             luna_logs: None,
@@ -115,8 +120,8 @@ impl Server {
     /// Whether a connection made with the other settings is still right.
     pub fn same_connection(&self, other: &Self) -> bool {
         let key = |server: &Self| {
-            let Self { host, port, tls, nick, other_nicks, password, username, real_name, .. } = server.clone();
-            (host, port, tls, nick, other_nicks, password, username, real_name)
+            let Self { host, port, tls, nick, other_nicks, password, username, real_name, account, account_password, .. } = server.clone();
+            (host, port, tls, nick, other_nicks, password, username, real_name, account, account_password)
         };
         key(self) == key(other)
     }
@@ -252,6 +257,8 @@ pub struct Client {
     pub colors: Colors,
     /// One dense line for every message.
     pub compact: bool,
+    /// Every opened conversation gets a tile of its own.
+    pub tiles: bool,
     /// The size of messages with nothing but emoji; 0 shows them like other texts.
     pub emoji_size: u8,
     pub names: Names,
@@ -343,6 +350,7 @@ impl Default for Client {
             language: Language::System,
             colors: Colors::Dark,
             compact: false,
+            tiles: false,
             emoji_size: 42,
             names: Names::Nick,
             dates: Dates::Default,

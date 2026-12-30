@@ -61,9 +61,9 @@ test('two people talk, get kicked and leave', async () => {
 test('others see who is away', async () => {
   const ewa = connect('ewa');
   await ewa.expect(/ CAP \* LS :away-notify /);
-  ewa.send('CAP REQ :away-notify\r\nCAP REQ :sasl\r\nJOIN #away');
+  ewa.send('CAP REQ :away-notify\r\nCAP REQ :unknown\r\nJOIN #away');
   await ewa.expect(/ ACK :away-notify$/);
-  await ewa.expect(/ NAK :sasl$/);
+  await ewa.expect(/ NAK :unknown$/);
   const iza = connect('iza');
   await iza.expect(/ 376 /);
   iza.send('AWAY :obiad\r\nJOIN #away');
@@ -144,4 +144,26 @@ test('a taken nick is refused and another one accepted', async () => {
   await second.expect(/ 403 /);
   first.socket.destroy();
   second.socket.destroy();
+});
+
+test('keeps the history, what was read and who is there, and lets accounts log in', async () => {
+  const ala = connect('Iga');
+  await ala.expect(/ 376 /);
+  ala.send('CAP REQ :server-time batch draft/chathistory message-tags\r\nJOIN #kept\r\nMONITOR + Jan');
+  await ala.expect(/ 731 Iga :Jan$/);
+  ala.send('PRIVMSG #kept :one\r\nPRIVMSG #kept :two\r\nCHATHISTORY BETWEEN #kept timestamp=2020-01-01T00:00:00.000Z timestamp=2999-01-01T00:00:00.000Z 1');
+  await ala.expect(/^@batch=h\d+;time=\S+;msgid=\S+ :Iga!\S+ PRIVMSG #kept :one$/);
+  await ala.expect(/ BATCH -h\d+$/);
+  assert.ok(!ala.text().includes(':two'), 'one is the limit');
+  ala.send('MARKREAD #kept timestamp=2026-01-01T00:00:00.000Z\r\nMARKREAD #kept');
+  await ala.expect(/ MARKREAD #kept timestamp=2026-01-01T00:00:00.000Z$/);
+  const jan = connect('Jan');
+  await ala.expect(/ 730 Iga :Jan$/);
+  const login = (password) => Buffer.from(`jan\0jan\0${password}`).toString('base64');
+  jan.send(`AUTHENTICATE PLAIN\r\nAUTHENTICATE ${login('wrong')}`);
+  await jan.expect(/ 904 /);
+  jan.send(`AUTHENTICATE ${login('good')}`);
+  await jan.expect(/ 903 /);
+  ala.socket.destroy();
+  jan.socket.destroy();
 });

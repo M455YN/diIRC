@@ -20,6 +20,7 @@ const NAME: Both = Both("Server name", "Nazwa serwera");
 const HOST: Both = Both("Host / address", "Host / adres");
 const PORT: Both = Both("Port", "Port");
 const PASSWORD: Both = Both("Password (optional)", "Hasło (opcjonalnie)");
+const ACCOUNT: Both = Both("Account login, SASL (optional)", "Logowanie na konto, SASL (opcjonalnie)");
 const USERNAME: Both = Both("Username (optional)", "Nazwa użytkownika (opcjonalnie)");
 const REAL_NAME: Both = Both("Real name (optional)", "Prawdziwe imię (opcjonalnie)");
 const REPLIES_TITLE: Both = Both("Reply format", "Format odpowiedzi");
@@ -32,12 +33,13 @@ const ZNC: Both = Both("Parse legacy ZNC timestamps", "Odczytuj stare znaczniki 
 const STARTUP: Both = Both("Commands on connect", "Komendy na start");
 
 /// What the search field finds, and where it is.
-const SEARCH: [(Both, Tab); 19] = [
+const SEARCH: [(Both, Tab); 20] = [
     (LOGO, Tab::Connection),
     (NAME, Tab::Connection),
     (HOST, Tab::Connection),
     (PORT, Tab::Connection),
     (PASSWORD, Tab::Connection),
+    (ACCOUNT, Tab::Connection),
     (USERNAME, Tab::Connection),
     (REAL_NAME, Tab::Connection),
     (NICKS, Tab::Connection),
@@ -247,6 +249,18 @@ impl Form {
             .spacing(14),
             labelled(PASSWORD, input(t("Optional", "Opcjonalnie"), &server.password, Text::Password).secure(true))
                 .push(small(t("The password is saved unencrypted on this computer.", "Hasło jest zapisywane na tym komputerze bez szyfrowania."))),
+            labelled(
+                ACCOUNT,
+                row![
+                    input(t("Account (defaults to the nickname)", "Konto (domyślnie nick)"), &server.account, Text::Account),
+                    input(t("Account password", "Hasło konta"), &server.account_password, Text::AccountPassword).secure(true),
+                ]
+                .spacing(14),
+            )
+            .push(small(t(
+                "Logs in before joining channels, in place of /msg NickServ IDENTIFY. Saved unencrypted; use it with TLS.",
+                "Loguje przed wejściem na kanały, zamiast /msg NickServ IDENTIFY. Zapisywane bez szyfrowania; używaj z TLS.",
+            ))),
             labelled(USERNAME, input(t("Ident (defaults to primary nickname)", "Ident (domyślnie główny nick)"), &server.username, Text::Username)),
             labelled(REAL_NAME, input(t("e.g. John Doe", "np. Jan Kowalski"), &server.real_name, Text::RealName)),
             nicks,

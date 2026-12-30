@@ -23,14 +23,17 @@ const EMOJI_IN_ROW: usize = 9;
 /// Emoji shown for a search.
 const MAX_FOUND: usize = 90;
 
+/// Below that the buttons for formatting do not fit; the shortcuts still work.
+const NARROW: f32 = 440.0;
+
 fn compose(action: Compose) -> Message {
     Message::Compose(action)
 }
 
 impl App {
-    pub(super) fn message_field<'a>(&'a self, session: &'a Session, buffer: &'a Buffer) -> Element<'a, Message> {
-        let key = &session.model.active;
-        let composer = &self.composer;
+    /// `is_focused` tells whether this is the open conversation, and `width` how much place there is.
+    pub(super) fn message_field<'a>(&'a self, session: &'a Session, key: &'a str, buffer: &'a Buffer, is_focused: bool, width: f32) -> Element<'a, Message> {
+        let composer = self.composer_of(session, key, is_focused);
         let draft = composer.text();
         let hint = if session.sender.is_none() {
             t("Disconnected from IRC server", "Rozłączono z serwerem IRC").to_string()
@@ -44,7 +47,7 @@ impl App {
         let suggests = composer.suggestion();
         let recalls = composer.can_recall();
         let editor = iced::widget::text_editor(&composer.content)
-            .id(INPUT_ID)
+            .id(if is_focused { INPUT_ID } else { "other message" })
             .placeholder(hint)
             .on_action(|action| compose(Compose::Action(action)))
             .key_binding(move |press| key_binding(press, suggests, recalls))
@@ -59,13 +62,12 @@ impl App {
                 value: colors().title,
                 selection: INDIGO.scale_alpha(0.6),
             });
-        let panel = |panel, shown: bool| if shown && !self.hidden.contains(&panel) { 240.0 } else { 0.0 };
-        let room = self.width - panel(Panel::Servers, true) / 3.0 - panel(Panel::Channels, true) - panel(Panel::Users, !buffer.members.is_empty());
+        let toolbar = self.toolbar(composer, &draft, session.model.room(key), width >= NARROW);
         // In a narrow window the buttons would leave no place for the text.
-        let field = if room < 620.0 {
-            Element::from(column![editor, container(self.toolbar(&draft)).align_right(Fill)])
+        let field = if width < 620.0 {
+            Element::from(column![editor, container(toolbar).align_right(Fill)])
         } else {
-            row![editor, self.toolbar(&draft)].align_y(iced::Bottom).into()
+            row![editor, toolbar].align_y(iced::Bottom).into()
         };
         let field = container(field)
             .style(|_| container::background(colors().card).border(border::rounded(4).width(1).color(colors().line)));
@@ -89,11 +91,19 @@ impl App {
         column![container(content).padding(padding::all(16).top(8).bottom(4)), typing.padding(padding::left(20)).height(20).clip(true)].into()
     }
 
-    fn toolbar(&self, draft: &str) -> Element<'_, Message> {
-        let composer = &self.composer;
+    /// The message field of a conversation on screen.
+    pub(super) fn composer_of(&self, session: &Session, key: &str, is_focused: bool) -> &Composer {
+        if is_focused {
+            return &self.composer;
+        }
+        self.drafts.get(&(session.server.id.clone(), key.to_string())).unwrap_or(&self.tiles.blank)
+    }
+
+    fn toolbar<'a>(&'a self, composer: &'a Composer, draft: &str, room: usize, has_formats: bool) -> Element<'a, Message> {
+        let has_formats = has_formats && self.client.markdown;
         let selected = composer.selected();
         let mut tools = row![].align_y(Center);
-        for (mark, image, label) in WRAPS.iter().filter(|_| self.client.markdown) {
+        for (mark, image, label) in WRAPS.iter().filter(|_| has_formats) {
             let active = !draft.is_empty() && is_active(draft, &selected, mark);
             tools = tools.push(tool(image, 14.0, label.get(), active, compose(Compose::Format(Format::Wrap(mark)))));
         }
@@ -101,10 +111,9 @@ impl App {
         let formats = matches!(composer.popup, Some(Popup::Formats(_)));
         let emoji = matches!(composer.popup, Some(Popup::Emoji(..)));
         let used = message_len(draft);
-        let room = self.room();
         let counter = text(format!("{used}/{room}")).size(10).font(Font::MONOSPACE).color(if used >= room { ROSE } else { colors().muted });
         let counter = container(counter).padding([2, 6]).style(|_| container::background(colors().card).border(border::rounded(4)));
-        if self.client.markdown {
+        if has_formats {
             tools = tools
                 .push(tool(MORE, 14.0, t("More formatting", "Więcej formatowania"), formats, toggle(formats, Popup::Formats(false))))
                 .push(container(bar(1, 16, colors().solid, border::radius(0))).padding([0, 6]));
@@ -175,6 +184,10 @@ fn key_binding(press: KeyPress, suggested: Option<&'static str>, recalls: [bool;
     }
     let custom = |action| Some(Binding::Custom(compose(action)));
     let modifiers = press.modifiers;
+    // They move between the tiles.
+    if modifiers == iced::keyboard::Modifiers::ALT && matches!(press.key, Key::Named(Named::ArrowUp | Named::ArrowDown | Named::ArrowLeft | Named::ArrowRight)) {
+        return None;
+    }
     // The right Alt, which types Polish letters, also counts as Ctrl.
     if modifiers.control() && modifiers.alt() {
         return press.text.as_ref()?.chars().find(|c| !c.is_control()).map(Binding::Insert);

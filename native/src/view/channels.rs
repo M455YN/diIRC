@@ -5,6 +5,7 @@ use iced::widget::column;
 use super::form::{heading, small};
 use super::person::{entry, framed as menu_frame, ENTRY};
 use super::*;
+use crate::tiles;
 use crate::channels::{ChannelMenu, Do, Kind, List, Window, FIELD_ID};
 
 /// shortcut: only the biggest are drawn, as every row costs time; writing in the filter finds the others.
@@ -187,13 +188,17 @@ impl ChannelMenu {
             let channel = &self.channel;
             let can_change = session.sender.is_some() && session.model.has_status(channel, &session.model.nick, &['~', '&', '@']);
             let scope = Scope::Chat(session.server.id.clone(), channel.clone());
-            let entries = column![
-                entry(SLIDERS, grey, t("Channel settings (operator)", "Ustawienia kanału (operator)").into(), can_change.then(|| act(Do::Settings(channel.clone())))),
-                entry(BELL, grey, t("Channel notifications", "Powiadomienia kanału").into(), Some(Message::Alerts(scope))),
-                container(bar(Fill, 1, colors().line, border::radius(0))).padding([4, 0]),
-                entry(X, ROSE, t("Leave channel", "Opuść kanał").into(), Some(Message::Leave(channel.clone()))),
-            ];
-            let height = 3.0 * ENTRY + 19.0;
+            let is_channel = is_channel(channel);
+            let settings = is_channel.then(|| {
+                entry(SLIDERS, grey, t("Channel settings (operator)", "Ustawienia kanału (operator)").into(), can_change.then(|| act(Do::Settings(channel.clone()))))
+            });
+            let leave = if is_channel { t("Leave channel", "Opuść kanał") } else { t("Close PM", "Zamknij PW") };
+            let entries = column![entry(TILES, grey, t("Open beside", "Otwórz obok").into(), Some(Message::Tile(tiles::Do::Beside(channel.clone()))))]
+                .push(settings)
+                .push(entry(BELL, grey, t("Notifications", "Powiadomienia").into(), Some(Message::Alerts(scope))))
+                .push(container(bar(Fill, 1, colors().line, border::radius(0))).padding([4, 0]))
+                .push(entry(X, ROSE, leave.into(), Some(Message::Leave(channel.clone()))));
+            let height = if is_channel { 4.0 } else { 3.0 } * ENTRY + 19.0;
             let left = at.x.min(window.width - MENU - MARGIN).max(MARGIN);
             let top = at.y.min(window.height - height - MARGIN).max(MARGIN);
             menu_frame(entries.into(), MENU, left, top)

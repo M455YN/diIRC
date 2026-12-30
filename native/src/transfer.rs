@@ -131,6 +131,13 @@ impl Export<'_> {
         if self.passwords && !server.password.is_empty() {
             out["password"] = server.password.clone().into();
         }
+        // Only this client knows these two.
+        if !server.account.is_empty() {
+            out["saslAccount"] = server.account.clone().into();
+        }
+        if self.passwords && !server.account_password.is_empty() {
+            out["saslPassword"] = server.account_password.clone().into();
+        }
         out
     }
 }
@@ -407,6 +414,8 @@ impl Import {
             password: text(&file["password"]).unwrap_or_default(),
             username: text(&file["username"]).unwrap_or_default(),
             real_name: text(&file["realname"]).unwrap_or_default(),
+            account: text(&file["saslAccount"]).unwrap_or_default(),
+            account_password: text(&file["saslPassword"]).unwrap_or_default(),
             channels,
             private: Vec::new(),
             luna_logs: None,
@@ -470,6 +479,8 @@ mod tests {
             id: "abc-1".into(),
             name: "Dom".into(),
             password: "tajne".into(),
+            account: "ala".into(),
+            account_password: "tajne2".into(),
             other_nicks: vec!["b".into()],
             channels: vec!["#a".into(), "#b".into()],
             startup: "/msg NickServ IDENTIFY x\n/mode me +x\n/join #c key".into(),
@@ -499,6 +510,7 @@ mod tests {
         let file = export(false);
         let (servers, _) = file.servers(&[]);
         assert_eq!((servers[0].0.password.as_str(), servers[0].0.startup.as_str()), ("", "/mode me +x"));
+        assert_eq!((servers[0].0.account.as_str(), servers[0].0.account_password.as_str()), ("ala", ""));
         assert!(!file.file.to_string().contains("secret") && !file.file.to_string().contains("tajne"));
     }
 

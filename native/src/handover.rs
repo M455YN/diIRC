@@ -115,6 +115,8 @@ fn apply(root: &Path, import: &Import) -> io::Result<BTreeSet<String>> {
                 rename(root, &old.id, &server.id)?;
             }
             server.motd_seen = old.motd_seen;
+            // The Tauri client does not know these.
+            (server.account, server.account_password) = (old.account, old.account_password);
             // Logos that are only an address do not come over.
             server.logo = server.logo.or(old.logo.filter(|_| import.has_picture(&server.id)));
         }

@@ -23,7 +23,7 @@ use iced::font::{Style, Weight};
 use iced::widget::scrollable::{Direction, Rail, Scrollbar, Scroller};
 use iced::widget::svg::Handle;
 use iced::widget::{
-    checkbox, column, container, hover, mouse_area, opaque, pick_list, responsive, rich_text, row, scrollable, sensor, space, stack, svg,
+    checkbox, column, container, hover, mouse_area, opaque, pane_grid, pick_list, PaneGrid, responsive, rich_text, row, scrollable, sensor, space, stack, svg,
     text, text_input, tooltip,
 };
 use iced::overlay::menu;
@@ -43,11 +43,16 @@ use crate::servers::{Client, Colors, Motd, Names, Status};
 use crate::{dates, events, update};
 use crate::reactions;
 use crate::channels::Do;
+use crate::tiles;
 use crate::reply::{self, Reply};
 use crate::{App, Card, Link, Message, Offer, Over, Panel, Person, Prompt, Rule, Session, Viewer, FOUND_ID, LINES_ID, NEW_ID, PERSON_ID, PROMPT_ID};
 
 pub use markdown::SPOILER;
 use palette::colors;
+
+/// The width of the list of users in a tile, and that of a tile wide enough for it.
+const USERS_WIDTH: u32 = 180;
+const WITH_USERS: f32 = 600.0;
 
 const EMERALD: Color = color!(0x10b981);
 const INDIGO: Color = color!(0x6366f1);
@@ -154,6 +159,7 @@ icons! {
     QUOTE = "quote";
     RADIO = "radio";
     SCROLL = "scroll-text";
+    TILES = "layout-grid";
     SEARCH = "search";
     SERVERS = "server";
     SETTINGS = "settings";
@@ -282,11 +288,11 @@ impl App {
             if shown(Panel::Channels) {
                 content = content.push(self.sidebar(session));
             }
-            let mut body = row![self.chat(session, buffer)];
+            let mut body = row![self.tiled_chats(session, buffer)];
             if let Some(window) = &self.search {
                 body = body.push(search::results(window, session));
-            } else if shown(Panel::Users) && !buffer.members.is_empty() {
-                body = body.push(self.users(session, buffer));
+            } else if shown(Panel::Users) && !buffer.members.is_empty() && self.tiles.grid.len() == 1 {
+                body = body.push(self.users(session, buffer, 240, true));
             }
             content = content.push(column![self.header(session, buffer), bar(Fill, 2, colors().edge, border::radius(0)), body]);
         }
@@ -504,7 +510,19 @@ impl App {
         let image = if channel {
             icon(HASH, 20.0, if selected { colors().body } else if unread { colors().link } else if muted { colors().faint } else { colors().muted })
         } else {
-            avatar(&buffer.name, 28.0, self.sessions[self.active].face(&buffer.name))
+            let model = &self.sessions[self.active].model;
+            let face = avatar(&buffer.name, 28.0, self.sessions[self.active].face(&buffer.name));
+            let color = match (model.is_present(&buffer.name), model.away(&buffer.name)) {
+                (_, Some(_)) => Some(colors().warning),
+                (Some(true), None) => Some(colors().online),
+                (Some(false), None) => Some(colors().faint),
+                (None, None) => None,
+            };
+            let dot = color.map(|color| {
+                let dot = container(bar(8, 8, color, border::radius(4))).padding(2).style(|_| container::background(colors().side).border(border::rounded(6)));
+                container(dot).align_right(28).align_bottom(28)
+            });
+            stack![face].push(dot).into()
         };
         let crossed = muted && !selected && !unread;
         let span = text::Span::<(), Font>::new(title(&buffer.name)).strikethrough(crossed);
@@ -549,7 +567,7 @@ impl App {
         }
         let actions = actions.push(action(X, Message::Leave, label));
         let content = hover(stack![entry, mark], container(actions).align_right(Fill).center_y(Fill).padding(padding::right(8)));
-        if channel { mouse_area(content).on_right_press(Message::Channel(Do::Menu(buffer.name.clone()))).into() } else { content }
+        mouse_area(content).on_right_press(Message::Channel(Do::Menu(buffer.name.clone()))).into()
     }
 
     fn header<'a>(&'a self, session: &'a Session, buffer: &'a Buffer) -> Element<'a, Message> {
@@ -628,8 +646,64 @@ impl App {
         container(header).padding([0, 12]).center_y(46).into()
     }
 
-    fn chat<'a>(&'a self, session: &'a Session, buffer: &'a Buffer) -> Element<'a, Message> {
-        let key = &session.model.active;
+    /// The open conversation, among others when there are several tiles.
+    fn tiled_chats<'a>(&'a self, session: &'a Session, buffer: &'a Buffer) -> Element<'a, Message> {
+        let grid = &self.tiles.grid;
+        let size = self.chat_size();
+        if grid.len() == 1 {
+            return self.chat(session, &session.model.active, buffer, self.tiles.current().away, true, size.width);
+        }
+        let regions = grid.layout().pane_regions(tiles::GAP, tiles::LEAST, size);
+        let grid = PaneGrid::new(grid, |pane, tile, _| {
+            let is_focused = pane == self.tiles.focused;
+            let (server, key) = &tile.place;
+            let session = self.sessions.iter().find(|session| session.server.id == *server);
+            let Some((session, buffer)) = session.and_then(|session| Some((session, session.model.buffers.get(key)?))) else { return pane_grid::Content::new(space()) };
+            let width = regions.get(&pane).map_or(size.width, |region| region.width);
+            // Each has its own list, so nothing moves when the focus does.
+            let has_users = width >= WITH_USERS && !buffer.members.is_empty() && !self.hidden.contains(&Panel::Users);
+            let width = if has_users { width - USERS_WIDTH as f32 } else { width };
+            let chat = row![self.chat(session, key, buffer, tile.away, is_focused, width)].push(has_users.then(|| self.users(session, buffer, USERS_WIDTH, is_focused)));
+            let chat = Element::from(chat).map(move |message| Message::Tile(tiles::Do::In(pane, Box::new(message))));
+            let color = if is_focused { colors().title } else { colors().muted };
+            let image = if key == SERVER {
+                icon(SCROLL, 16.0, colors().muted)
+            } else if is_channel(key) {
+                icon(HASH, 16.0, colors().muted)
+            } else {
+                avatar(&buffer.name, 20.0, session.face(&buffer.name))
+            };
+            let mut name = row![image, text(title(&buffer.name)).size(14).font(SEMIBOLD).color(color).wrapping(text::Wrapping::None)].spacing(8).align_y(Center);
+            if self.sessions.len() > 1 && key != SERVER {
+                name = name.push(text(session.server.title()).size(12).color(colors().faint).wrapping(text::Wrapping::None));
+            }
+            let close = button(icon(X, 14.0, colors().muted)).padding(5).style(flat(None, 4.0)).on_press(Message::Tile(tiles::Do::Close(Some(pane))));
+            let close = tooltip(close, tip_box(t("Close tile (Ctrl+W)", "Zamknij kafelek (Ctrl+W)")), tooltip::Position::Bottom);
+            let bar = pane_grid::TitleBar::new(container(name).height(24).align_y(Center).clip(true)).controls(pane_grid::Controls::new(close));
+            // The frame shows in the place left around the chat.
+            let body = container(container(chat).style(|_| container::background(colors().chat))).padding(padding::all(1).top(0));
+            let border = border::width(1).color(if is_focused { INDIGO } else { colors().line });
+            pane_grid::Content::new(body)
+                .title_bar(bar.always_show_controls().padding([4, 10]))
+                .style(move |_| container::background(colors().side).border(border))
+        });
+        let highlight = |color: Color| pane_grid::Line { color, width: 2.0 };
+        grid.spacing(tiles::GAP)
+            .min_size(tiles::LEAST)
+            .on_click(|pane| Message::Tile(tiles::Do::Click(pane)))
+            .on_drag(|event| Message::Tile(tiles::Do::Drag(event)))
+            .on_resize(4, |event| Message::Tile(tiles::Do::Resize(event)))
+            .style(move |_| pane_grid::Style {
+                hovered_region: pane_grid::Highlight { background: INDIGO.scale_alpha(0.25).into(), border: border::width(2).color(INDIGO) },
+                picked_split: highlight(INDIGO),
+                hovered_split: highlight(colors().outline),
+            })
+            .into()
+    }
+
+    /// `away` is the number of the next message at the time the user left the end.
+    fn chat<'a>(&'a self, session: &'a Session, key: &'a str, buffer: &'a Buffer, away: Option<i64>, is_focused: bool, width: f32) -> Element<'a, Message> {
+        let composer = self.composer_of(session, key, is_focused);
         let mut lines = column![].padding([16, 0]).width(Fill);
         if key == SERVER {
             // `as_log` expects a heading.
@@ -654,9 +728,9 @@ impl App {
             can_react: key != SERVER && session.sender.is_some(),
             bookmarks: self.bookmarks.iter().filter(|mark| mark.is_in(&session.server.id, &buffer.name)).collect(),
             reactions: self.shared.reactions.chat(&session.server.id, &buffer.name),
-            found: self.found.map(|(number, _)| number),
-            answered: self.composer.reply.as_ref().map(|(number, _)| *number),
-            over: self.over.as_ref(),
+            found: self.found.filter(|_| is_focused).map(|(number, _)| number),
+            answered: composer.reply.as_ref().map(|(number, _)| *number),
+            over: self.over.as_ref().filter(|_| is_focused),
         };
         let new_from = buffer.lines.len().checked_sub(buffer.fresh).filter(|_| buffer.fresh > 0);
         // Everything else the server says has its own place, where nothing is left out.
@@ -668,7 +742,7 @@ impl App {
         for (index, line) in buffer.lines.iter().enumerate() {
             let is_new = new_from == Some(index);
             if is_new {
-                lines = lines.push(divider());
+                lines = lines.push(divider(is_focused));
             }
             let row = events.as_ref().map_or(&events::Row::AsIs, |events| &events[index]);
             if *row == events::Row::Hidden {
@@ -705,14 +779,14 @@ impl App {
 
         let lines = scrollable(as_log(lines, buffer.first, Message::Away))
             .auto_scroll(true)
-            .id(LINES_ID)
+            .id(if is_focused { LINES_ID } else { "other lines" })
             .direction(Direction::Vertical(Scrollbar::new().width(12).scroller_width(8).spacing(0)))
             .style(|_, status| scroll_style(status, Some(colors().side)))
             .anchor_bottom()
             .height(Fill)
             .width(Fill);
         let mut above = stack![lines];
-        if let Some(end) = self.away {
+        if let Some(end) = away {
             let label = text(t("Jump to latest", "Przejdź do najnowszych")).size(12).font(SEMIBOLD).color(Color::WHITE);
             let mut label = row![icon(ARROW_TO_END, 16.0, Color::WHITE), label].spacing(8).align_y(Center);
             let seen = usize::try_from(end - buffer.first).unwrap_or(0);
@@ -726,15 +800,15 @@ impl App {
             let jump = container(jump).style(|_| container::background(colors().chat).border(border::rounded(16)));
             above = above.push(container(jump).padding(padding::all(16).right(28)).align_right(Fill).align_bottom(Fill));
         }
-        if let Some(popup) = &self.composer.popup {
+        if let Some(popup) = &composer.popup {
             let close = Message::Compose(Compose::Popup(None));
             above = above.push(mouse_area(space().width(Fill).height(Fill)).on_press(close));
-            above = above.push(container(motion::unfold(self.composer.popup(popup), true)).padding(padding::horizontal(16)).align_right(Fill).align_bottom(Fill));
+            above = above.push(container(motion::unfold(composer.popup(popup), true)).padding(padding::horizontal(16)).align_right(Fill).align_bottom(Fill));
         }
-        column![above, self.message_field(session, buffer)].width(Fill).into()
+        column![above, self.message_field(session, key, buffer, is_focused, width)].width(Fill).into()
     }
 
-    fn users<'a>(&'a self, session: &'a Session, buffer: &'a Buffer) -> Element<'a, Message> {
+    fn users<'a>(&'a self, session: &'a Session, buffer: &'a Buffer, width: u32, is_focused: bool) -> Element<'a, Message> {
         let names = session.server.names.unwrap_or(self.client.names);
         const USERS_GROUP: usize = ROLES.len() - 1;
         const AWAY_GROUP: usize = ROLES.len();
@@ -782,7 +856,7 @@ impl App {
                 room -= 1;
                 // Inside the group of a role the header already tells it.
                 let role = buffer.members.get(&nick.to_lowercase()).and_then(|(prefixes, _)| role_of(prefixes)).filter(|_| !is_grouped || index == AWAY_GROUP);
-                let user = self.user(session, nick, session.model.display_name(nick, names), role);
+                let user = self.user(session, nick, session.model.display_name(nick, names), role, is_focused);
                 // The panel's colour over it makes it paler.
                 let veil = container(space()).width(Fill).height(Fill).style(|_| container::background(colors().side.scale_alpha(0.4)));
                 list = list.push(if index == AWAY_GROUP { stack![user, veil].into() } else { user });
@@ -795,12 +869,12 @@ impl App {
         let panel = scroll(container(list.width(Fill)).padding(padding::horizontal(8).vertical(16))).height(Fill);
         row![
             bar(1, Fill, colors().edge, border::radius(0)),
-            container(panel).width(239).height(Fill).style(|_| container::background(colors().side)),
+            container(panel).width(width - 1).height(Fill).style(|_| container::background(colors().side)),
         ]
         .into()
     }
 
-    fn user<'a>(&'a self, session: &'a Session, nick: &'a str, name: &'a str, role: Option<usize>) -> Element<'a, Message> {
+    fn user<'a>(&'a self, session: &'a Session, nick: &'a str, name: &'a str, role: Option<usize>, is_focused: bool) -> Element<'a, Message> {
         let status = |label: String, color| text(label).size(11).color(color).line_height(text::LineHeight::Absolute(14.into())).wrapping(text::Wrapping::None);
         let name = column![
             text(name).font(MEDIUM).color(colors().body).line_height(LINE).wrapping(text::Wrapping::None),
@@ -816,12 +890,14 @@ impl App {
             face = face.push(container(dot).align_right(32).align_bottom(32));
         }
         let role = role.map(|role| icon(ROLES[role].3, 16.0, ROLES[role].4));
+        // A tile can show another server than the open one.
+        let index = self.sessions.iter().position(|other| other.server.id == session.server.id);
         let entry = button(row![face, container(name).width(Fill).clip(true), role].spacing(8).align_y(Center))
             .width(Fill)
             .padding([4, 8])
             .style(flat(None, 6.0))
-            .on_press_maybe((!is_me).then(|| Message::Open(self.active, nick.into())));
-        person(entry, Person::Member(nick.into()), self.over.as_ref())
+            .on_press_maybe(index.filter(|_| !is_me).map(|index| Message::Open(index, nick.into())));
+        person(entry, Person::Member(nick.into()), self.over.as_ref().filter(|_| is_focused))
     }
 
     /// Who someone is, next to where the pointer found them.
@@ -847,7 +923,8 @@ impl App {
             row![text(label).size(11).font(MEDIUM).color(colors().muted), value].spacing(8).into()
         };
         let mut facts: Vec<Element<'a, Message>> = Vec::new();
-        let away = model.away(nick).map(away_text);
+        let is_gone = model.is_present(nick) == Some(false);
+        let away = if is_gone { Some(t("Offline", "Niepołączony").to_string()) } else { model.away(nick).map(away_text) };
         let address = model.address(nick);
         facts.extend(away.clone().map(|away| fact("Status:", away, SEMIBOLD, colors().warning)));
         facts.push(fact("Username:", nick.into(), Font::MONOSPACE, colors().body));
@@ -1667,14 +1744,14 @@ fn preview<'a>(link: &'a str, media: &'a Media, folds: bool, client: &Client) ->
         (Some(State::Ready(Content::Nothing)), _) => return None,
         (None | Some(State::Loading), Kind::Image) => waiting(280.0, 160.0),
         // Nothing to see until it is known what this is.
-        (None | Some(State::Loading), _) => return Some(when_seen(space().width(1).height(1), source, state)),
+        (None | Some(State::Loading), _) => return Some(when_seen(space().width(1).height(1), source, state, media)),
     };
-    Some(container(when_seen(content, source, state)).padding(padding::top(6)).into())
+    Some(container(when_seen(content, source, state, media)).padding(padding::top(6)).into())
 }
 
 /// Reports that the content came close to the visible part, also again after it was dropped, and that it went away.
-fn when_seen<'a>(content: impl Into<Element<'a, Message>>, source: String, state: Option<&State>) -> Element<'a, Message> {
-    let key = (source.clone(), matches!(state, None | Some(State::Dropped(..))));
+fn when_seen<'a>(content: impl Into<Element<'a, Message>>, source: String, state: Option<&State>, media: &Media) -> Element<'a, Message> {
+    let key = (media.turn, source.clone(), matches!(state, None | Some(State::Dropped(..))));
     let hidden = Message::Hidden(source.clone());
     sensor(content).on_show(move |_| Message::Preview(source.clone())).on_hide(hidden).anticipate(800).key(key).into()
 }
@@ -1759,16 +1836,16 @@ fn attached<'a>(image: &str, media: &'a Media, height: f32, dress: impl Fn(Eleme
         Some(State::Dropped(size, _)) => space().width(size.width).height(size.height.min(height)).into(),
         _ => space().width(1).height(120).into(),
     };
-    Some(when_seen(picture, image.to_string(), state))
+    Some(when_seen(picture, image.to_string(), state, media))
 }
 
 /// A tweet, much like X shows it on other sites.
 fn tweet_card<'a>(link: &'a str, tweet: &'a Tweet, media: &'a Media, client: &Client) -> Element<'a, Message> {
     let opens = |content: Element<'a, Message>| mouse_area(content).interaction(mouse::Interaction::Pointer).on_press(Message::Link(link.into())).into();
     let avatar = tweet.avatar.as_ref().and_then(|avatar| match media.get(avatar) {
-        Some(State::Ready(Content::Picture(picture))) => Some(when_seen(Show(picture), avatar.clone(), media.get(avatar))),
+        Some(State::Ready(Content::Picture(picture))) => Some(when_seen(Show(picture), avatar.clone(), media.get(avatar), media)),
         Some(State::Ready(_)) => None,
-        state => Some(when_seen(space().width(AVATAR).height(AVATAR), avatar.clone(), state)),
+        state => Some(when_seen(space().width(AVATAR).height(AVATAR), avatar.clone(), state, media)),
     });
     let author = column![
         text(&tweet.name).font(BOLD).color(colors().title).wrapping(WRAP),
@@ -1859,10 +1936,11 @@ fn welcome(buffer: &Buffer) -> Element<'_, Message> {
     container(content).padding(padding::horizontal(16).bottom(16)).into()
 }
 
-fn divider<'a>() -> Element<'a, Message> {
+/// Only that of the open conversation can be looked for.
+fn divider<'a>(is_focused: bool) -> Element<'a, Message> {
     let label = row![bar(6, 6, Color::WHITE, border::radius(3)), text(t("NEW MESSAGES", "NOWE WIADOMOŚCI")).size(10).line_height(text::LineHeight::Absolute(14.into())).font(BOLD).color(Color::WHITE)];
     let pill = container(label.spacing(6).align_y(Center)).padding([2, 10]).style(|_| container::background(NEW).border(border::rounded(10)));
-    container(row![bar(Fill, 1, NEW.scale_alpha(0.7), border::radius(0)), pill].spacing(8).align_y(Center)).id(NEW_ID).padding([12, 16]).into()
+    container(row![bar(Fill, 1, NEW.scale_alpha(0.7), border::radius(0)), pill].spacing(8).align_y(Center)).id(if is_focused { NEW_ID } else { "other new" }).padding([12, 16]).into()
 }
 
 /// System lines are kept in English, as in the Tauri client, and translated when shown.

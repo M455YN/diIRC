@@ -430,7 +430,7 @@ impl App {
 
     /// Every conversation has its own unfinished message.
     pub fn keep_drafts(&mut self) {
-        let open = self.sessions.get(self.active).map(|session| (session.server.id.clone(), session.model.active.clone()));
+        let open = self.open_place();
         if open == self.composing {
             return;
         }

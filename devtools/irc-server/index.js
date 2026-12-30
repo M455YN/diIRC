@@ -1,5 +1,5 @@
 // A small IRC server for trying out the clients: `npm run devtools:irc [port]`.
-// Listens only on this computer, without TLS or accounts, and forgets everything when it stops.
+// Listens only on this computer, without TLS, lets every account log in unless its password is `wrong`, and forgets everything when it stops.
 import net from 'net';
 import { pathToFileURL } from 'url';
 
@@ -11,7 +11,9 @@ export function createIrcServer(log = () => {}) {
   const clients = new Map(); // by lowercase nick, only registered ones
   const messages = new Map(); // the newest ones by id: { author, to }, where `to` is a channel or a nick, lowercase
   let ids = 0;
-  const CAPS = ['away-notify', 'message-tags', 'echo-message', 'draft/message-redaction'];
+  const CAPS = ['away-notify', 'message-tags', 'echo-message', 'draft/message-redaction', 'server-time', 'batch', 'draft/chathistory', 'draft/read-marker', 'sasl'];
+  const kept = []; // the newest messages, for `draft/chathistory`: { time, chat, line, tags }
+  const marks = new Map(); // `nick chat` -> what was read
   const channels = new Map(); // by lowercase name: { name, topic, key, flags: Set, invited: Set<client>, members: Map<client, '' | '+' | '@'> }
 
   const numeric = (client, code, text) => client.send(`:${NAME} ${code} ${client.nick || '*'} ${text}`);
@@ -26,6 +28,12 @@ export function createIrcServer(log = () => {}) {
   const awayLine = (client) => `:${client.mask()} AWAY${client.away ? ` :${client.away}` : ''}`;
   const tellAway = (client, others) => {
     for (const other of others) if (other !== client && other.awayNotify) other.send(awayLine(client));
+  };
+
+  /** How a conversation is called in the history: a channel, or two nicks. */
+  const chatOf = (client, name) => (isChannel(name) ? lower(name) : [lower(client.nick), lower(name)].sort().join(' '));
+  const tellWatchers = (nick, code) => {
+    for (const other of clients.values()) if (other.watched.has(lower(nick))) numeric(other, code, `:${nick}`);
   };
 
   function leave(client, channel) {
@@ -59,10 +67,11 @@ export function createIrcServer(log = () => {}) {
     numeric(client, '001', `:Welcome to the local IRC server, ${client.nick}`);
     numeric(client, '002', `:Your host is ${NAME}`);
     numeric(client, '004', `${NAME} luna-dev o ovimnpstk`);
-    numeric(client, '005', 'CHANTYPES=#& PREFIX=(ov)@+ CHANMODES=,k,,imnpst NETWORK=Lokalny CASEMAPPING=ascii :are supported by this server');
+    numeric(client, '005', 'CHANTYPES=#& PREFIX=(ov)@+ CHANMODES=,k,,imnpst NETWORK=Lokalny CASEMAPPING=ascii MONITOR=100 CHATHISTORY=50 :are supported by this server');
     numeric(client, 375, `:- ${NAME} -`);
     numeric(client, 372, ':- Lokalny serwer testowy. Wejdź na #test: /join #test');
     numeric(client, 376, ':End of /MOTD command.');
+    tellWatchers(client.nick, 730);
     log(`+ ${client.nick}`);
   }
 
@@ -75,6 +84,7 @@ export function createIrcServer(log = () => {}) {
       for (const other of others) other.send(`:${client.mask()} QUIT :${reason}`);
       for (const channel of joined(client)) leave(client, channel);
       clients.delete(lower(client.nick));
+      tellWatchers(client.nick, 731);
       log(`- ${client.nick} (${reason})`);
     }
     client.socket.end();
@@ -95,17 +105,61 @@ export function createIrcServer(log = () => {}) {
         client.negotiating = !client.registered;
         client.send(`:${NAME} CAP * LS :${CAPS.join(' ')}`);
       } else if (sub === 'REQ') {
-        const wanted = (list ?? '').trim();
-        const known = CAPS.includes(wanted);
-        if (known) client.caps.add(wanted);
-        client.awayNotify ||= wanted === 'away-notify';
-        client.send(`:${NAME} CAP ${client.nick || '*'} ${known ? 'ACK' : 'NAK'} :${wanted}`);
+        const wanted = (list ?? '').split(' ').filter(Boolean);
+        const known = wanted.every((name) => CAPS.includes(name));
+        client.negotiating ||= !client.registered;
+        if (known) for (const name of wanted) client.caps.add(name);
+        client.awayNotify = client.caps.has('away-notify');
+        client.send(`:${NAME} CAP ${client.nick || '*'} ${known ? 'ACK' : 'NAK'} :${wanted.join(' ')}`);
       } else if (sub === 'END') {
         client.negotiating = false;
         register(client);
       }
     },
     PASS() {},
+    AUTHENTICATE(client, [text = '']) {
+      if (text === 'PLAIN') return client.send('AUTHENTICATE +');
+      const [, account, password] = Buffer.from(text, 'base64').toString().split('\0');
+      if (!account || !password || password === 'wrong') return numeric(client, 904, ':SASL authentication failed');
+      numeric(client, 900, `${client.nick}!*@localhost ${account} :You are now logged in as ${account}`);
+      numeric(client, 903, ':SASL authentication successful');
+    },
+    MONITOR(client, [action, list = '']) {
+      const nicks = list.split(',').filter(Boolean);
+      for (const nick of nicks) client.watched[action === '-' ? 'delete' : 'add'](lower(nick));
+      if (action !== '+') return;
+      for (const nick of nicks) numeric(client, clients.has(lower(nick)) ? 730 : 731, `:${nick}`);
+    },
+    MARKREAD(client, [name = '', mark]) {
+      const key = `${lower(client.nick)} ${lower(name)}`;
+      if (mark && mark > (marks.get(key) ?? '')) marks.set(key, mark);
+      client.send(`:${NAME} MARKREAD ${name} ${marks.get(key) ?? '*'}`);
+    },
+    // Only what Luna uses: TARGETS, BETWEEN and BEFORE, with timestamps.
+    CHATHISTORY(client, [sub, ...args]) {
+      const time = (text = '') => text.replace('timestamp=', '');
+      const limit = Math.min(Number(args.at(-1)) || 50, 50);
+      if (sub === 'TARGETS') {
+        const [from, to] = args.map(time);
+        const found = new Map();
+        for (const { chat, time: at } of kept) {
+          const nicks = chat.split(' ');
+          if (at > from && at < to && nicks.length === 2 && nicks.includes(lower(client.nick))) found.set(nicks.find((nick) => nick !== lower(client.nick)) ?? nicks[0], at);
+        }
+        for (const [nick, at] of [...found].slice(0, limit)) client.send(`:${NAME} CHATHISTORY TARGETS ${nick} ${at}`);
+        return;
+      }
+      const [name, from, to] = args;
+      if (isChannel(name ?? '') && !channels.get(lower(name))?.members.has(client)) {
+        return client.send(`:${NAME} FAIL CHATHISTORY INVALID_TARGET ${sub} ${name} :You are not there`);
+      }
+      const all = kept.filter((message) => message.chat === chatOf(client, name ?? ''));
+      const found = sub === 'BETWEEN' ? all.filter((message) => message.time > time(from) && message.time < time(to)).slice(0, limit) : all.filter((message) => message.time < time(from)).slice(-limit);
+      const batch = `h${(ids += 1)}`;
+      client.send(`:${NAME} BATCH +${batch} chathistory ${name}`);
+      for (const { time: at, tags, line } of found) client.send(`@${[`batch=${batch}`, `time=${at}`, ...tags].join(';')} ${line}`);
+      client.send(`:${NAME} BATCH -${batch}`);
+    },
     NICK(client, [nick]) {
       if (!nick || !/^[^\s#&:@+!,*?0-9-][^\s:@!,*?]{0,29}$/.test(nick)) return numeric(client, 432, `${nick ?? '*'} :Erroneous nickname`);
       const owner = clients.get(lower(nick));
@@ -147,6 +201,7 @@ export function createIrcServer(log = () => {}) {
         channels.set(lower(name), channel);
         channel.members.set(client, channel.members.size ? '' : '@');
         toChannel(channel, `:${client.mask()} JOIN ${channel.name}`);
+        if (client.caps.has('draft/read-marker')) commands.MARKREAD(client, [channel.name]);
         if (client.away) tellAway(client, channel.members.keys());
         if (channel.topic) numeric(client, 332, `${channel.name} :${channel.topic}`);
         names(client, channel);
@@ -265,6 +320,8 @@ export function createIrcServer(log = () => {}) {
       const sent = (name) => {
         messages.set(id, { author: client, to: lower(name) });
         if (messages.size > 1000) messages.delete(messages.keys().next().value);
+        if (command !== 'TAGMSG') kept.push({ time: new Date().toISOString(), chat: chatOf(client, name), id, tags: [`msgid=${id}`, ...tags], line: `:${client.mask()} ${command} ${name} :${text}` });
+        if (kept.length > 5000) kept.shift();
         if (client.caps.has('echo-message')) say(client, name);
       };
       const channel = channels.get(lower(target));
@@ -290,12 +347,14 @@ export function createIrcServer(log = () => {}) {
     const channel = channels.get(lower(target));
     if (message.author !== client && channel?.members.get(client) !== '@') return fail('REDACT_FORBIDDEN', 'You can delete only your own messages');
     messages.delete(id);
+    const index = kept.findIndex((one) => one.id === id);
+    if (index >= 0) kept.splice(index, 1);
     for (const other of channel ? channel.members.keys() : [clients.get(lower(target)), client]) {
       if (other?.caps.has('draft/message-redaction')) other.send(`:${client.mask()} REDACT ${target} ${id}${reason ? ` :${reason}` : ''}`);
     }
   };
 
-  const BEFORE_REGISTRATION = ['CAP', 'PASS', 'NICK', 'USER', 'PING', 'PONG', 'QUIT'];
+  const BEFORE_REGISTRATION = ['CAP', 'PASS', 'AUTHENTICATE', 'NICK', 'USER', 'PING', 'PONG', 'QUIT'];
 
   function receive(client, line) {
     const tags = (/^@(\S+)/.exec(line)?.[1] ?? '').split(';').filter((tag) => tag.startsWith('+'));
@@ -316,7 +375,13 @@ export function createIrcServer(log = () => {}) {
       user: '',
       registered: false,
       caps: new Set(),
-      send: (line) => socket.writable && socket.write(`${line}\r\n`),
+      watched: new Set(),
+      send(line) {
+        if (!socket.writable) return;
+        // With the time in front, unless it is an older message that has its own.
+        const timed = client.caps.has('server-time') && line.startsWith(':') ? `@time=${new Date().toISOString()} ${line}` : client.caps.has('server-time') && line.startsWith('@msgid=') ? `@time=${new Date().toISOString()};${line.slice(1)}` : line;
+        socket.write(`${timed}\r\n`);
+      },
       mask: () => `${client.nick}!${client.user}@localhost`,
     };
     let buffer = '';

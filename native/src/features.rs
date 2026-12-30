@@ -141,9 +141,10 @@ impl App {
             }
             Do::Reactions(number) => self.message_menu = Some(crate::MessageMenu { number, at: None, full: false }),
             Do::React(number, emoji) => {
-                let Session { server, model, luna, sender: Some(_), .. } = &mut self.sessions[self.active] else { return Task::none() };
+                let Session { server, model, luna, sender: Some(sender), .. } = &mut self.sessions[self.active] else { return Task::none() };
                 let buffer = &model.buffers[&model.active];
-                let Some((author, hash)) = buffer.line(number).and_then(|line| Some((line.nick.as_deref()?, line.hash))) else { return Task::none() };
+                let Some(line) = buffer.line(number) else { return Task::none() };
+                let (Some(author), hash) = (line.nick.as_deref(), line.hash) else { return Task::none() };
                 let kinds = self.shared.reactions.chat(&server.id, &buffer.name).map_or(&[][..], |chat| chat.of(author, hash));
                 let is_ours = kinds.iter().any(|(kind, nicks)| *kind == emoji && reactions::has(nicks, &model.nick));
                 let in_channel = is_channel(&buffer.name);
@@ -153,6 +154,12 @@ impl App {
                 let other = (!in_channel).then_some(buffer.name.as_str());
                 let nicks = buffer.members.values().map(|(_, nick)| nick.as_str()).filter(|_| in_channel).chain(other);
                 luna.react(&mut self.shared, here, nicks, &reaction);
+                // For other clients. The Lunas that understand both take only one of them.
+                if let (Some(id), true) = (&line.id, model.has_tags) {
+                    let message = irc::proto::Message::with_tags(Some(reactions::tags(reaction.add, &emoji, id)), None, "TAGMSG", vec![&buffer.name]);
+                    // The connection reports by itself when it is lost.
+                    let _ = message.map(|message| sender.send(message));
+                }
             }
             Do::ForwardTo(target) => {
                 let Some(text) = self.forward.as_ref().map(|forward| forward.text.clone()) else { return Task::none() };
@@ -246,6 +253,15 @@ impl App {
                 let chat = reaction.channel.unwrap_or(if is_me || is_channel(target) { target } else { sender });
                 if !is_channel(chat) || model.buffers.contains_key(&chat.to_lowercase()) {
                     shared.react(&server.id, chat, sender, &reaction);
+                }
+            }
+        }
+        if let (Command::Raw(name, args), false) = (&message.command, model.ignores(sender)) {
+            let reaction = message.tags.as_deref().filter(|_| name == "TAGMSG").and_then(reactions::read_tags);
+            if let (Some((add, emoji, id)), Some(target)) = (reaction, args.first()) {
+                let chat = if is_me || is_channel(target) { target } else { sender };
+                if let Some((author, hash)) = model.message(chat, id) {
+                    shared.react(&server.id, chat, sender, &Reaction { add, emoji, author, hash, channel: None });
                 }
             }
         }

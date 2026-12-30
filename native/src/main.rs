@@ -27,6 +27,7 @@ mod luna;
 mod markdown;
 mod media;
 mod model;
+mod negotiation;
 mod picture;
 mod popup;
 mod quick;
@@ -37,6 +38,7 @@ mod reply;
 mod search;
 mod servers;
 mod settings;
+mod tiles;
 mod tone;
 mod transfer;
 mod update;
@@ -58,12 +60,14 @@ use history::History;
 use luna::{Luna, Shared};
 use iced::keyboard::{self, key::Named, Key};
 use iced::widget::{operation, scrollable};
+use iced::widget::pane_grid::Direction;
 use iced::{clipboard, window, Point, Rectangle, Size, Subscription, Task};
 use irc::client::Sender;
 use irc::proto::{Command, Response};
 use markdown::NEWLINE;
 use media::{Content, Media, Picture};
 use model::{is_channel, split_message, Model, SERVER};
+use tiles::Tiles;
 use servers::{Client, Colors, Motd, Server, Updates};
 use update::Release;
 use upload::Source;
@@ -204,6 +208,8 @@ fn main() -> iced::Result {
         .settings(view::settings())
         .window(window::Settings {
             size: (1280.0, 750.0).into(),
+            // As in the Tauri client.
+            min_size: Some((900.0, 600.0).into()),
             icon: window::icon::from_rgba(include_bytes!("../assets/icon-64.rgba").to_vec(), 64, 64).ok(),
             ..Default::default()
         })
@@ -250,8 +256,8 @@ struct App {
     alerts: Alerts,
     /// Whose notification settings are open.
     scope: Option<Scope>,
-    /// The width of the window.
-    width: f32,
+    /// The size of the window.
+    size: Size,
     /// Whether the window is in use.
     focused: bool,
     /// Whether the menu of the open server is shown.
@@ -273,8 +279,7 @@ struct App {
     typing: Option<(String, String, Instant)>,
     /// The number of the message shown by clicking a reply to it, and since when.
     found: Option<(i64, Instant)>,
-    /// While the user reads older messages: the number that the next message had when they left the end.
-    away: Option<i64>,
+    tiles: Tiles,
     /// What is under the pointer, when that opens or keeps a card.
     over: Option<Over>,
     /// Grows with every move, so that older timers do nothing.
@@ -442,6 +447,8 @@ enum Message {
     ShowOlder,
     /// The end of the chat went out of sight, or is back.
     Away(bool),
+    /// Something done with the tiles, or inside of one.
+    Tile(tiles::Do),
     ShowNewest,
     /// Shows the message that the one with this number answers.
     ShowAnswered(i64),
@@ -507,8 +514,8 @@ enum Message {
     /// A notification was clicked (the id of the server and the conversation) or could not be shown.
     Popup(Result<(String, String), String>),
     Focus(bool),
-    /// The new width of the window.
-    Width(f32),
+    /// The new size of the window.
+    Resized(Size),
     /// Copies the text selected in the chat.
     Copy,
     /// Copies this text.
@@ -559,7 +566,7 @@ impl App {
             scope: None,
             // The window reports when it gets the focus, also at the start.
             focused: false,
-            width: 1280.0,
+            size: Size::new(1280.0, 750.0),
             menu: false,
             hidden: HashSet::new(),
             folded: HashSet::new(),
@@ -579,7 +586,7 @@ impl App {
             message_menu: None,
             bookmarks,
             shows_bookmarks: false,
-            away: None,
+            tiles: Tiles::default(),
             search: None,
             changelog: None,
             whois: false,
@@ -603,6 +610,7 @@ impl App {
             app.form = Some(app.new_form());
         }
         app.select(0);
+        app.load_tiles(&root.join("luna-native"));
         app.keep_drafts();
         app.taken(&taken);
         app
@@ -612,12 +620,12 @@ impl App {
         let connections = self.sessions.iter().filter_map(|session| session.connection.clone());
         let connections = connections.map(|settings| Subscription::run_with(settings, connection::connect).map(Message::Connection));
         // Also counts down on the screen, so it runs every second, but only while a server waits.
-        let waiting = self.sessions.iter().any(|session| session.retry.is_some() || session.model.buffers[&session.model.active].has_typing());
+        let waiting = self.sessions.iter().any(|session| session.retry.is_some() || session.model.tiled.iter().chain([&session.model.active]).any(|key| session.model.buffers.get(key).is_some_and(|buffer| buffer.has_typing())));
         let retry = waiting.then(|| iced::time::every(Duration::from_secs(1)).map(|_| Message::Retry));
         let luna = self.luna_waits().then(|| iced::time::every(features::TICK).map(|_| Message::Feature(features::Do::Tick)));
         let events = iced::event::listen_with(|event, _, _| match event {
             iced::Event::Window(window::Event::Focused) => Some(Message::Focus(true)),
-            iced::Event::Window(window::Event::Opened { size, .. } | window::Event::Resized(size)) => Some(Message::Width(size.width)),
+            iced::Event::Window(window::Event::Opened { size, .. } | window::Event::Resized(size)) => Some(Message::Resized(size)),
             iced::Event::Window(window::Event::Unfocused) => Some(Message::Focus(false)),
             iced::Event::Window(window::Event::CloseRequested) => Some(Message::Close),
             iced::Event::Window(window::Event::FileDropped(path)) => Some(Message::Compose(Compose::Attach(vec![Source::File(path)]))),
@@ -627,6 +635,16 @@ impl App {
                 if modifiers.command() && !modifiers.alt() && !modifiers.shift() && key.to_latin(physical_key) == Some('k') =>
             {
                 Some(Message::Quick(quick::Do::Toggle))
+            }
+            iced::Event::Keyboard(keyboard::Event::KeyPressed { key, physical_key, modifiers, .. })
+                if modifiers.command() && !modifiers.alt() && !modifiers.shift() && key.to_latin(physical_key) == Some('w') =>
+            {
+                Some(Message::Tile(tiles::Do::Close(None)))
+            }
+            iced::Event::Keyboard(keyboard::Event::KeyPressed { key: Key::Named(key), modifiers, .. })
+                if modifiers == keyboard::Modifiers::ALT && toward(key).is_some() =>
+            {
+                toward(key).map(|direction| Message::Tile(tiles::Do::Toward(direction)))
             }
             // The message field handles Ctrl+C too, so handled events count as well.
             event => chat_text::is_copy(&event).then_some(Message::Copy),
@@ -714,11 +732,20 @@ impl App {
         if focused {
             // Reads what came in the meantime.
             self.select(self.active);
+            for (_, tile) in self.tiles.grid.iter() {
+                self.alerts.seen(&tile.place.0, &tile.place.1);
+            }
         } else if let Some(session) = self.sessions.get_mut(self.active) {
             session.model.visible = false;
             // The divider marks what comes from now on.
             let active = session.model.active.clone();
             session.model.buffer(&active).fresh = 0;
+        }
+        for session in self.sessions.iter_mut().filter(|_| !focused) {
+            let model = &mut session.model;
+            for (_, buffer) in model.buffers.iter_mut().filter(|(key, _)| model.tiled.contains(*key)) {
+                buffer.fresh = 0;
+            }
         }
     }
 
@@ -767,6 +794,8 @@ impl App {
             password: server.password.clone(),
             username: server.username.clone(),
             real_name: server.real_name.clone(),
+            account: server.account.clone(),
+            account_password: server.account_password.clone(),
             startup: server.startup.clone(),
             channels: session.joined().cloned().collect(),
         });
@@ -1185,19 +1214,26 @@ impl App {
     }
 
     fn update(&mut self, message: Message) -> Task<Message> {
-        let is_edit = matches!(&message, Message::Compose(Compose::Action(action)) if action.is_edit());
+        let inner = if let Message::Tile(tiles::Do::In(_, inner)) = &message { inner } else { &message };
+        let is_edit = matches!(inner, Message::Compose(Compose::Action(action)) if action.is_edit());
         let task = self.handle(message);
+        self.arrange();
         self.keep_drafts();
         self.keep_private();
-        if let Some(session) = self.sessions.get(self.active) {
-            self.media.opened(&session.server.id, &session.model.active);
-        }
         self.tell_typing(is_edit);
+        for Session { model, sender, .. } in &mut self.sessions {
+            model.mark_read(false);
+            for command in model.requests.drain(..) {
+                // The connection reports by itself when it is lost.
+                let _ = sender.as_ref().map(|sender| sender.send(command));
+            }
+        }
         Task::batch([task, self.follow_search()])
     }
 
     fn handle(&mut self, message: Message) -> Task<Message> {
-        let automatic = matches!(message, Message::Connection(_) | Message::Retry | Message::Tab(_) | Message::Focus(_) | Message::Width(_) | Message::Preview(_) | Message::Hidden(_) | Message::Previewed(..) | Message::Update(_) | Message::SystemColors(_) | Message::Edit(settings::Edit::Looked(_)) | Message::Changelog(changelog::Do::Loaded(_) | changelog::Do::Looked(_)) | Message::Search(search::Do::Due(_) | search::Do::Found(..) | search::Do::More) | Message::Quick(quick::Do::Due(_) | quick::Do::Found(..)) | Message::Channel(channels::Do::Late(..)) | Message::ForgetFound | Message::Over(..) | Message::Rested(_) | Message::ShowCard(_) | Message::MenuAt(_) | Message::MenuInvites | Message::WhoisLate | Message::Feature(features::Do::Tick) | Message::Extension(extensions::Do::Event(_) | extensions::Do::Responded(..) | extensions::Do::Browsed(..)) | Message::Compose(Compose::Thumbnail(..) | Compose::Sent(..) | Compose::ForgetError));
+        // Those inside of a tile come here again without it.
+        let automatic = message.is_automatic() || matches!(message, Message::Tile(_));
         if !automatic {
             self.over = None;
             self.moves += 1;
@@ -1531,9 +1567,10 @@ impl App {
             }
             Message::ForgetFound => self.found = self.found.filter(|(_, since)| since.elapsed() < FOUND_TIME),
             Message::ShowOlder => self.sessions[self.active].model.show_older(),
-            Message::Away(away) => self.away = away.then(|| self.away.unwrap_or_else(|| self.next_number())),
+            Message::Away(away) => self.set_away(self.tiles.focused, away),
+            Message::Tile(action) => return self.tile(action),
             Message::ShowNewest => {
-                self.away = None;
+                self.tiles.current_mut().away = None;
                 return show_newest();
             }
             Message::Link(url) if url.starts_with(view::SPOILER) => {
@@ -1661,7 +1698,7 @@ impl App {
                     return Task::batch([colors, new]);
                 }
             }
-            Message::Width(width) => self.width = width,
+            Message::Resized(size) => self.size = size,
             Message::TrustLink(trust) => {
                 if let Some(link) = &mut self.link {
                     link.trust = trust;
@@ -1758,7 +1795,13 @@ impl App {
                 }
                 return followed;
             }
+            Event::NoLogin(reason) => {
+                let problem = format!("{}: {reason}", t("Not logged in to the account", "Nie zalogowano na konto"));
+                session.model.note(SERVER, problem.clone());
+                self.error = Some(format!("{} – {problem}", session.server.title()));
+            }
             Event::Closed(reason) => {
+                session.model.release();
                 session.connection = None;
                 session.sender = None;
                 self.channel_closed(index);
@@ -1809,8 +1852,11 @@ impl App {
 
     /// Scrolls a conversation that was just opened.
     fn show_opened(&mut self) -> Task<Message> {
+        self.arrange();
         // The list tells when it is at the end again.
-        self.away = self.away.map(|_| self.next_number());
+        let next = self.next_number();
+        let tile = self.tiles.current_mut();
+        tile.away = tile.away.map(|_| next);
         if self.client.scroll_to_new { Task::batch([show_newest(), show_mark(NEW_ID, 0.0)]) } else { show_newest() }
     }
 
@@ -2091,6 +2137,13 @@ impl Session {
     }
 }
 
+impl Message {
+    /// Whether it comes without the user doing something.
+    fn is_automatic(&self) -> bool {
+        matches!(self, Message::Connection(_) | Message::Retry | Message::Tab(_) | Message::Focus(_) | Message::Resized(_) | Message::Preview(_) | Message::Hidden(_) | Message::Previewed(..) | Message::Update(_) | Message::SystemColors(_) | Message::Edit(settings::Edit::Looked(_)) | Message::Changelog(changelog::Do::Loaded(_) | changelog::Do::Looked(_)) | Message::Search(search::Do::Due(_) | search::Do::Found(..) | search::Do::More) | Message::Quick(quick::Do::Due(_) | quick::Do::Found(..)) | Message::Channel(channels::Do::Late(..)) | Message::ForgetFound | Message::Over(..) | Message::Rested(_) | Message::ShowCard(_) | Message::MenuAt(_) | Message::MenuInvites | Message::WhoisLate | Message::Feature(features::Do::Tick) | Message::Extension(extensions::Do::Event(_) | extensions::Do::Responded(..) | extensions::Do::Browsed(..)) | Message::Compose(Compose::Thumbnail(..) | Compose::Sent(..) | Compose::ForgetError))
+    }
+}
+
 impl Rule {
     fn apply(self, rules: &mut Rules) {
         match self {
@@ -2128,6 +2181,17 @@ fn reply_message(chat: &str, id: Option<&str>, text: &str) -> irc::proto::Messag
 fn typing_message(chat: &str, state: &str) -> Result<irc::proto::Message, irc::proto::error::MessageParseError> {
     let tags = vec![irc::proto::message::Tag("+typing".into(), Some(state.into()))];
     irc::proto::Message::with_tags(Some(tags), None, "TAGMSG", vec![chat])
+}
+
+/// Where an arrow points.
+fn toward(key: Named) -> Option<Direction> {
+    Some(match key {
+        Named::ArrowUp => Direction::Up,
+        Named::ArrowDown => Direction::Down,
+        Named::ArrowLeft => Direction::Left,
+        Named::ArrowRight => Direction::Right,
+        _ => return None,
+    })
 }
 
 /// Scrolls the chat to a marked line, when there is one. `place` is 0 for the top and 0.5 for the middle.

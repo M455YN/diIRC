@@ -6,6 +6,8 @@ use std::collections::BTreeMap;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
+use irc::proto::message::Tag;
+
 use crate::model::is_channel;
 
 pub const NAME: &str = "LUNAREACT";
@@ -15,6 +17,8 @@ pub const QUICK: [&str; 6] = ["👍", "❤️", "😂", "😮", "😢", "🎉"];
 const MAX_MESSAGES: usize = 500;
 const MAX_KINDS: usize = 20;
 const MAX_EMOJI: usize = 40;
+const REACT: &str = "+draft/react";
+const UNREACT: &str = "+draft/unreact";
 
 /// An emoji and who reacted with it.
 pub type Kind = (String, Vec<String>);
@@ -133,14 +137,32 @@ impl<'a> Reaction<'a> {
         let action = words.next()?;
         let (add, emoji) = action.strip_prefix('+').map(|emoji| (true, emoji)).or_else(|| Some((false, action.strip_prefix('-')?)))?;
         let (author, hash, channel) = (words.next()?, u32::from_str_radix(words.next()?, 16).ok()?, words.next());
-        let is_emoji = emoji.len() <= MAX_EMOJI && !emoji.is_ascii() && !emoji.contains(char::is_control);
-        (is_emoji && author.len() <= 64 && channel.is_none_or(is_channel) && words.next().is_none()).then_some(Self { add, emoji, author, hash, channel })
+        (is_emoji(emoji) && author.len() <= 64 && channel.is_none_or(is_channel) && words.next().is_none()).then_some(Self { add, emoji, author, hash, channel })
     }
 
     pub fn write(&self) -> String {
         let channel = self.channel.map(|channel| format!(" {channel}")).unwrap_or_default();
         format!("{NAME} {}{} {} {:x}{channel}", if self.add { '+' } else { '-' }, self.emoji, self.author, self.hash)
     }
+}
+
+/// The tags of a reaction to the message with this id, for clients that follow IRCv3 (`draft/react`).
+pub fn tags(add: bool, emoji: &str, id: &str) -> Vec<Tag> {
+    let name = if add { REACT } else { UNREACT };
+    vec![Tag(name.into(), Some(emoji.into())), Tag(crate::reply::TAG.into(), Some(id.into()))]
+}
+
+/// Whether tags add or remove a reaction, the emoji, and the id of the message.
+pub fn read_tags(tags: &[Tag]) -> Option<(bool, &str, &str)> {
+    let find = |names: [&str; 2]| tags.iter().find(|tag| names.contains(&tag.0.as_str()));
+    let kind = find([REACT, UNREACT])?;
+    let id = find([crate::reply::TAG, "+reply"])?.1.as_deref()?;
+    let emoji = kind.1.as_deref().filter(|emoji| is_emoji(emoji))?;
+    Some((kind.0 == REACT, emoji, id))
+}
+
+fn is_emoji(text: &str) -> bool {
+    text.len() <= MAX_EMOJI && !text.is_ascii() && !text.contains(char::is_control)
 }
 
 /// Tells a message by its text, as it was sent: FNV-1a over UTF-16, like `reactionMessageKey`.
@@ -170,6 +192,13 @@ fn without_marks(text: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn tags_of_other_clients_are_read_and_checked() {
+        assert_eq!(read_tags(&tags(false, "👍", "a1")), Some((false, "👍", "a1")));
+        assert_eq!(read_tags(&tags(true, "lol", "a1")), None);
+        assert_eq!(read_tags(&tags(true, "👍", "a1")[..1]), None);
+    }
 
     #[test]
     fn a_message_has_the_same_hash_as_in_the_tauri_client() {
