@@ -1,24 +1,32 @@
 # Luna IRC v0.3.5-20
 
-- **Luna ma teraz dwie wersje.** Obok dotychczasowej (Tauri) jest nowa, natywna: działa bez przeglądarki i zużywa znacznie mniej pamięci. Przychodzi razem z tą aktualizacją.
-- **Przełączasz się jednym przyciskiem** w Ustawienia → Aplikacja, w obie strony. Historia, rozmowy prywatne, reakcje, zakładki, serwery i ustawienia przechodzą razem z Tobą.
-- **Każda wersja aktualizuje się sama.** Po powrocie do drugiej może pojawić się jeszcze jej własna aktualizacja.
+## Nowości
+- Natywna wersja Luny na Windows i Linuksa. Instaluje się razem z tą aktualizacją. Nie ma w środku przeglądarki i zajmuje dużo mniej pamięci (w teście ok. 14 MB z 300 wiadomościami na ekranie).
+- Wersję zmienisz w Ustawienia → Aplikacja. Historia, prywatne rozmowy, reakcje, zakładki, serwery i ustawienia przechodzą w obie strony.
+  ![Przycisk „Uruchom wersję natywną” w ustawieniach](https://raw.githubusercontent.com/M455YN/diIRC/v0.3.5-20/docs/screenshots/0.3.5-20/switch-to-native.jpg)
+- Skrót Luny otwiera ostatnio wybraną wersję.
+- Każda wersja aktualizuje się osobno, więc po przełączeniu okno aktualizacji może pojawić się jeszcze raz.
 
 # Wersja natywna
 
-## Pierwsze wydanie
-- Kilka serwerów naraz, kanały, rozmowy prywatne, historia, wyszukiwanie (także Ctrl+K), odpowiedzi, reakcje, zakładki i załączniki.
-- Podglądy obrazków, YouTube i tweetów. Rozszerzenia działają jak w wersji Tauri.
-- **Kafelki:** kilka rozmów obok siebie. Rozmowę można przeciągnąć na kafelek z paska bocznego.
-- Logowanie na konto przez SASL i usuwanie wiadomości na serwerach, które to obsługują.
+## Nowości
+- Wygląda prawie jak wersja Tauri i ma większość jej funkcji: odpowiedzi, reakcje, zakładki, załączniki, podglądy linków, powiadomienia, rozszerzenia.
+  ![Kanał z obrazkiem, reakcjami i odpowiedzią](https://raw.githubusercontent.com/M455YN/diIRC/v0.3.5-20/docs/screenshots/0.3.5-20/native-chat.jpg)
+- Możesz mieć kilka rozmów obok siebie. Przeciągnij rozmowę z listy po lewej na brzeg czatu.
+  ![Trzy rozmowy obok siebie](https://raw.githubusercontent.com/M455YN/diIRC/v0.3.5-20/docs/screenshots/0.3.5-20/native-tiles.jpg)
+- Ctrl+K szuka też w treści wiadomości, także starszych.
+  ![Wyniki wyszukiwania słowa „spotkanie”](https://raw.githubusercontent.com/M455YN/diIRC/v0.3.5-20/docs/screenshots/0.3.5-20/native-quick-search.jpg)
+- Logowanie na konto przez SASL.
+- Po połączeniu pobiera wiadomości, które Cię ominęły, jeśli serwer obsługuje `chathistory`.
 
-## Czego jeszcze nie ma
-- Odtwarzania filmów i animowanych GIF-ów, notatek ani podglądu surowego logu.
+## Znane braki
+- Nie odtwarza filmów ani animowanych GIF-ów.
+- Nie ma notatek ani surowego logu.
 
 # Wersja Tauri
 
 ## Nowości
-- **Karty tweetów.** Link do wpisu na X pokazuje autora, treść i zdjęcia.
+- Link do wpisu na X pokazuje autora, treść i zdjęcia.
 
 ## Poprawki
-- **Przejście do zakładki działa także dla starych wiadomości,** których Luna nie miała już wczytanych.
+- Kliknięcie zakładki do starszej, niewczytanej wiadomości nic nie robiło. Teraz przenosi do niej.
