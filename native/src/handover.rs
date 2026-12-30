@@ -171,13 +171,24 @@ fn apply(root: &Path, import: &Import) -> io::Result<BTreeSet<String>> {
     Ok(quiet.map(String::from).collect())
 }
 
+/// What the Tauri client asks for, before it connects, when it finds one of its servers here under another id. It
+/// starts this program with this argument and the two ids.
+pub const SAME_SERVER: &str = "--same-server";
+
+pub fn same_server(root: &Path, old: &str, new: &str) -> io::Result<()> {
+    if !transfer::is_id(old) || !transfer::is_id(new) {
+        return Err(io::ErrorKind::InvalidInput.into());
+    }
+    rename(root, old, new)
+}
+
 /// A server that both clients already had gets the id that the Tauri client gave to it.
 fn rename(root: &Path, old: &str, new: &str) -> io::Result<()> {
     let dir = root.join("luna-native");
     let logs = root.join(SHARED).join("logs");
     history::merge(&dir.join("logs").join(old), &logs.join(new))?;
     history::merge(&logs.join(old), &logs.join(new))?;
-    for file in [bookmarks::FILE, reactions::FILE, crate::alerts::FILE, luna::FILE] {
+    for file in [bookmarks::FILE, reactions::FILE, crate::alerts::FILE, luna::FILE, FILE, servers::FILE] {
         let mut json = match std::fs::read_to_string(dir.join(file)) {
             Ok(json) => json,
             Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
@@ -430,6 +441,34 @@ mod tests {
         write(native.join("servers.json"), &std::fs::read_to_string(native.join("servers.json")).unwrap().replace("n2", "n3"));
         app = App::load(root.clone());
         assert_eq!(app.sessions.iter().map(|session| session.server.id.as_str()).collect::<Vec<_>>(), ["n3"]);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn a_server_that_both_had_gets_one_history_on_the_way_back_too() {
+        let root = std::env::temp_dir().join(format!("luna-same-{}", servers::new_id()));
+        let shared = root.join(SHARED);
+        write(root.join("luna-native/servers.json"), r##"[{"id":"n1","host":"h","port":1,"nick":"me","connect":false,"channels":["#a"]}]"##);
+        write(shared.join("logs/n1/#a.log"), "[2026-12-29 10:00:01] <ala> z natywnej\n");
+        write(shared.join("logs/t1/#a.log"), "[2026-12-29 10:00:02] <me> z tauri\n");
+        let mut app = App::load(root.clone());
+        app.hand_over(true).unwrap();
+        assert!(changes(&root)["servers"]["n1"]["host"].is_string());
+        drop(app);
+
+        assert!(same_server(&root, "n1", "../t1").is_err());
+        same_server(&root, "n1", "t1").unwrap();
+        // The Tauri client has read the file.
+        std::fs::remove_file(shared.join(TO_TAURI)).unwrap();
+        let log = std::fs::read_to_string(shared.join("logs/t1/#a.log")).unwrap();
+        assert!(log.find("z natywnej").unwrap() < log.find("z tauri").unwrap());
+
+        let mut app = App::load(root.clone());
+        assert_eq!(app.sessions[0].server.id, "t1");
+        let texts: Vec<_> = app.sessions[0].model.buffers["#a"].lines.iter().map(|line| line.text.clone()).collect();
+        assert_eq!(texts, ["z natywnej", "z tauri"]);
+        app.hand_over(false).unwrap();
+        assert!(!shared.join(TO_TAURI).exists(), "the new id is no change");
         std::fs::remove_dir_all(root).unwrap();
     }
 

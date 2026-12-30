@@ -9,7 +9,10 @@ const isChannel = (name) => /^[#&][^\s,:\x07]{0,49}$/.test(name);
 
 export function createIrcServer(log = () => {}) {
   const clients = new Map(); // by lowercase nick, only registered ones
-  const channels = new Map(); // by lowercase name: { name, topic, members: Map<client, '' | '+' | '@'> }
+  const messages = new Map(); // the newest ones by id: { author, to }, where `to` is a channel or a nick, lowercase
+  let ids = 0;
+  const CAPS = ['away-notify', 'message-tags', 'echo-message', 'draft/message-redaction'];
+  const channels = new Map(); // by lowercase name: { name, topic, key, flags: Set, invited: Set<client>, members: Map<client, '' | '+' | '@'> }
 
   const numeric = (client, code, text) => client.send(`:${NAME} ${code} ${client.nick || '*'} ${text}`);
   const joined = (client) => [...channels.values()].filter((channel) => channel.members.has(client));
@@ -31,15 +34,16 @@ export function createIrcServer(log = () => {}) {
   }
 
   function names(client, channel) {
+    const sign = channel.flags.has('s') ? '@' : channel.flags.has('p') ? '*' : '=';
     let line = '';
     for (const [member, role] of channel.members) {
       if (line.length > 350) {
-        numeric(client, 353, `= ${channel.name} :${line.trim()}`);
+        numeric(client, 353, `${sign} ${channel.name} :${line.trim()}`);
         line = '';
       }
       line += `${role}${member.nick} `;
     }
-    numeric(client, 353, `= ${channel.name} :${line.trim()}`);
+    numeric(client, 353, `${sign} ${channel.name} :${line.trim()}`);
     numeric(client, 366, `${channel.name} :End of /NAMES list`);
   }
 
@@ -54,8 +58,8 @@ export function createIrcServer(log = () => {}) {
     clients.set(lower(client.nick), client);
     numeric(client, '001', `:Welcome to the local IRC server, ${client.nick}`);
     numeric(client, '002', `:Your host is ${NAME}`);
-    numeric(client, '004', `${NAME} luna-dev o ov`);
-    numeric(client, '005', 'CHANTYPES=#& PREFIX=(ov)@+ NETWORK=Lokalny CASEMAPPING=ascii :are supported by this server');
+    numeric(client, '004', `${NAME} luna-dev o ovimnpstk`);
+    numeric(client, '005', 'CHANTYPES=#& PREFIX=(ov)@+ CHANMODES=,k,,imnpst NETWORK=Lokalny CASEMAPPING=ascii :are supported by this server');
     numeric(client, 375, `:- ${NAME} -`);
     numeric(client, 372, ':- Lokalny serwer testowy. Wejdź na #test: /join #test');
     numeric(client, 376, ':End of /MOTD command.');
@@ -89,11 +93,12 @@ export function createIrcServer(log = () => {}) {
     CAP(client, [sub, list]) {
       if (sub === 'LS') {
         client.negotiating = !client.registered;
-        client.send(`:${NAME} CAP * LS :away-notify`);
+        client.send(`:${NAME} CAP * LS :${CAPS.join(' ')}`);
       } else if (sub === 'REQ') {
         const wanted = (list ?? '').trim();
-        const known = wanted === 'away-notify';
-        client.awayNotify ||= known;
+        const known = CAPS.includes(wanted);
+        if (known) client.caps.add(wanted);
+        client.awayNotify ||= wanted === 'away-notify';
         client.send(`:${NAME} CAP ${client.nick || '*'} ${known ? 'ACK' : 'NAK'} :${wanted}`);
       } else if (sub === 'END') {
         client.negotiating = false;
@@ -122,14 +127,23 @@ export function createIrcServer(log = () => {}) {
     PING: (client, [token]) => client.send(`:${NAME} PONG ${NAME} :${token ?? ''}`),
     PONG() {},
     QUIT: (client, [reason]) => disconnect(client, `Quit: ${reason ?? ''}`),
-    JOIN(client, [list = '']) {
-      for (const name of list.split(',')) {
+    JOIN(client, [list = '', keys = '']) {
+      for (const [index, name] of list.split(',').entries()) {
         if (!isChannel(name)) {
           numeric(client, 403, `${name} :No such channel`);
           continue;
         }
-        const channel = channels.get(lower(name)) ?? { name, topic: '', members: new Map() };
+        const channel = channels.get(lower(name)) ?? { name, topic: '', key: '', flags: new Set(), invited: new Set(), members: new Map() };
         if (channel.members.has(client)) continue;
+        if (channel.flags.has('i') && !channel.invited.has(client)) {
+          numeric(client, 473, `${channel.name} :Cannot join channel (+i)`);
+          continue;
+        }
+        if (channel.key && keys.split(',')[index] !== channel.key) {
+          numeric(client, 475, `${channel.name} :Cannot join channel (+k)`);
+          continue;
+        }
+        channel.invited.delete(client);
         channels.set(lower(name), channel);
         channel.members.set(client, channel.members.size ? '' : '@');
         toChannel(channel, `:${client.mask()} JOIN ${channel.name}`);
@@ -153,6 +167,7 @@ export function createIrcServer(log = () => {}) {
       const channel = channels.get(lower(name ?? ''));
       if (!channel?.members.has(client)) return numeric(client, 442, `${name} :You're not on that channel`);
       if (topic === undefined) return numeric(client, channel.topic ? 332 : 331, `${channel.name} :${channel.topic || 'No topic is set'}`);
+      if (channel.flags.has('t') && !operated(client, name)) return;
       channel.topic = topic;
       toChannel(channel, `:${client.mask()} TOPIC ${channel.name} :${topic}`);
     },
@@ -162,7 +177,7 @@ export function createIrcServer(log = () => {}) {
       else numeric(client, 366, `${name ?? '*'} :End of /NAMES list`);
     },
     LIST(client) {
-      for (const { name, topic, members } of channels.values()) numeric(client, 322, `${name} ${members.size} :${topic}`);
+      for (const { name, topic, members, flags } of channels.values()) if (!(flags.has('s') || flags.has('p')) || members.has(client)) numeric(client, 322, `${name} ${members.size} :${topic}`);
       numeric(client, 323, ':End of /LIST');
     },
     KICK(client, [name, nick, reason = '']) {
@@ -173,14 +188,37 @@ export function createIrcServer(log = () => {}) {
       toChannel(channel, `:${client.mask()} KICK ${channel.name} ${member.nick} :${reason}`);
       leave(member, channel);
     },
-    // Only +o, -o, +v and -v, one at a time.
-    MODE(client, [name, mode, nick]) {
-      if (!isChannel(name ?? '')) return;
-      if (!mode) return numeric(client, 324, `${name} +`);
-      const [, sign, letter] = mode.match(/^([+-])([ov])$/) ?? [];
-      if (!sign) return numeric(client, 472, `${mode} :is unknown mode char to me`);
+    INVITE(client, [nick, name]) {
       const channel = operated(client, name);
       if (!channel) return;
+      const person = clients.get(lower(nick ?? ''));
+      if (!person) return numeric(client, 401, `${nick} :No such nick`);
+      if (channel.members.has(person)) return numeric(client, 443, `${person.nick} ${channel.name} :is already on channel`);
+      channel.invited.add(person);
+      numeric(client, 341, `${person.nick} ${channel.name}`);
+      person.send(`:${client.mask()} INVITE ${person.nick} :${channel.name}`);
+    },
+    // Only o, v, k and the flags i, m, n, p, s and t, one at a time.
+    MODE(client, [name, mode, nick]) {
+      if (!isChannel(name ?? '')) return;
+      if (!mode) {
+        const known = channels.get(lower(name));
+        return numeric(client, 324, `${name} +${[...(known?.flags ?? [])].join('')}${known?.key ? 'k *' : ''}`);
+      }
+      const [, sign, letter] = mode.match(/^([+-])([ovkimnpst])$/) ?? [];
+      if (!sign) return numeric(client, 472, `${mode.replace(/^[+-]/, '')} :is unknown mode char to me`);
+      const channel = operated(client, name);
+      if (!channel) return;
+      if (letter === 'k') {
+        if (sign === '+' && !nick) return numeric(client, 461, 'MODE :Not enough parameters');
+        channel.key = sign === '+' ? nick : '';
+        return toChannel(channel, `:${client.mask()} MODE ${channel.name} ${mode} ${nick || '*'}`);
+      }
+      if (!'ov'.includes(letter)) {
+        if (sign === '+') channel.flags.add(letter);
+        else channel.flags.delete(letter);
+        return toChannel(channel, `:${client.mask()} MODE ${channel.name} ${mode}`);
+      }
       const member = memberOf(channel, nick);
       if (!member) return numeric(client, 441, `${nick} ${channel.name} :They aren't on that channel`);
       channel.members.set(member, sign === '-' ? '' : letter === 'o' ? '@' : '+');
@@ -214,15 +252,29 @@ export function createIrcServer(log = () => {}) {
     },
   };
 
-  const speak = (command) => (client, [targets = '', text]) => {
-    if (!text) return;
+  const speak = (command) => (client, [targets = '', text], tags) => {
+    if (!text && command !== 'TAGMSG') return;
     for (const target of targets.split(',')) {
-      const line = (name) => `:${client.mask()} ${command} ${name} :${text}`;
+      const id = `m${Date.now().toString(36)}-${(ids += 1)}`;
+      // Says it to somebody as far as they understand it.
+      const say = (other, name) => {
+        const tagged = other.caps.has('message-tags');
+        if (!tagged && command === 'TAGMSG') return;
+        other.send(`${tagged ? `@${[`msgid=${id}`, ...tags].join(';')} ` : ''}:${client.mask()} ${command} ${name}${text ? ` :${text}` : ''}`);
+      };
+      const sent = (name) => {
+        messages.set(id, { author: client, to: lower(name) });
+        if (messages.size > 1000) messages.delete(messages.keys().next().value);
+        if (client.caps.has('echo-message')) say(client, name);
+      };
       const channel = channels.get(lower(target));
       const person = clients.get(lower(target));
-      if (channel?.members.has(client)) toChannel(channel, line(channel.name), client);
-      else if (person) {
-        person.send(line(person.nick));
+      if (channel?.members.has(client) && (channel.members.get(client) || !channel.flags.has('m'))) {
+        for (const member of channel.members.keys()) if (member !== client) say(member, channel.name);
+        sent(channel.name);
+      } else if (person) {
+        say(person, person.nick);
+        sent(person.nick);
         if (person.away && command === 'PRIVMSG') numeric(client, 301, `${person.nick} :${person.away}`);
       }
       else if (command === 'PRIVMSG') numeric(client, isChannel(target) ? 404 : 401, `${target} :Cannot send there`);
@@ -230,10 +282,23 @@ export function createIrcServer(log = () => {}) {
   };
   commands.PRIVMSG = speak('PRIVMSG');
   commands.NOTICE = speak('NOTICE');
+  commands.TAGMSG = speak('TAGMSG');
+  commands.REDACT = (client, [target = '', id = '', reason]) => {
+    const fail = (code, why) => client.send(`:${NAME} FAIL REDACT ${code} ${target || '*'} ${id || '*'} :${why}`);
+    const message = messages.get(id);
+    if (!message || message.to !== lower(target)) return fail('UNKNOWN_MSGID', 'This message does not exist or is too old');
+    const channel = channels.get(lower(target));
+    if (message.author !== client && channel?.members.get(client) !== '@') return fail('REDACT_FORBIDDEN', 'You can delete only your own messages');
+    messages.delete(id);
+    for (const other of channel ? channel.members.keys() : [clients.get(lower(target)), client]) {
+      if (other?.caps.has('draft/message-redaction')) other.send(`:${client.mask()} REDACT ${target} ${id}${reason ? ` :${reason}` : ''}`);
+    }
+  };
 
   const BEFORE_REGISTRATION = ['CAP', 'PASS', 'NICK', 'USER', 'PING', 'PONG', 'QUIT'];
 
   function receive(client, line) {
+    const tags = (/^@(\S+)/.exec(line)?.[1] ?? '').split(';').filter((tag) => tag.startsWith('+'));
     const [head, ...rest] = line.replace(/^@\S+ +/, '').replace(/^:\S+ +/, '').split(/ :(.*)/s);
     const [command, ...params] = head.split(/ +/).filter(Boolean);
     if (!command) return;
@@ -241,7 +306,7 @@ export function createIrcServer(log = () => {}) {
     const name = command.toUpperCase();
     if (!Object.hasOwn(commands, name)) return numeric(client, 421, `${command} :Unknown command`);
     if (!client.registered && !BEFORE_REGISTRATION.includes(name)) return numeric(client, 451, ':You have not registered');
-    commands[name](client, params);
+    commands[name](client, params, tags);
   }
 
   return net.createServer((socket) => {
@@ -250,6 +315,7 @@ export function createIrcServer(log = () => {}) {
       nick: '',
       user: '',
       registered: false,
+      caps: new Set(),
       send: (line) => socket.writable && socket.write(`${line}\r\n`),
       mask: () => `${client.nick}!${client.user}@localhost`,
     };

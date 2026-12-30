@@ -11,7 +11,8 @@ vi.hoisted(() => {
 });
 vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn(async () => null) }));
 
-import { applyChanges, buildHandover, mergePatch } from "./handover";
+import { invoke } from "@tauri-apps/api/core";
+import { applyChanges, buildHandover, joinTwins, mergePatch } from "./handover";
 import { useMockStore } from "@/lib/mock-store";
 import { importedServer } from "@/lib/settings-transfer";
 import { useBookmarkStore } from "@/hooks/use-bookmark-store";
@@ -69,6 +70,24 @@ describe("handover", () => {
     expect(state().servers.map((s) => s.id)).toEqual(["s1"]);
     expect(server().channels.map((c) => c.name)).toEqual(["#k", "#b"]);
     expect(state().activeConversations.s1).toEqual([]);
+  });
+
+  it("joins a server that both clients had under different ids", async () => {
+    const changes = {
+      servers: { n1: { name: "Dom", host: "h", port: 6697, nicknames: ["ja"], password: "", channels: { "#new": true }, private: { Ala: true } } },
+      reactions: { "n1|#a": { "bob|1f": { "🎉": { me: true } } } },
+    };
+    applyChanges(await joinTwins(changes));
+    expect(invoke).toHaveBeenCalledWith("handover_same_server", { old: "n1", new: "s1" });
+    expect(state().servers.map((s) => s.id)).toEqual(["s1"]);
+    expect(server()).toMatchObject({ password: "pw", nicknames: ["me"] });
+    expect(server().channels.map((c) => c.name)).toEqual(["#a", "#k", "#new"]);
+    expect(state().activeConversations.s1).toEqual(["s1:irc-ala"]);
+    expect(useReactionStore.getState().byChat["s1|#a"]["bob|1f"]).toEqual({ "👍": ["ala", "me"], "🎉": ["me"] });
+
+    // Without the native client nothing is mixed up.
+    vi.mocked(invoke).mockRejectedValueOnce("not_found");
+    expect(await joinTwins(changes)).toEqual(changes);
   });
 
   it("adds and removes single reactions and bookmarks", async () => {

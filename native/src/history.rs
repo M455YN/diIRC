@@ -137,6 +137,35 @@ impl History {
         }
         Ok(())
     }
+
+    /// Wipes a message that was deleted. Its line stays, filled with spaces: both clients skip it, no other line moves,
+    /// and a client that has the file open can go on writing.
+    pub fn erase(&self, target: &str, id: &str) -> io::Result<()> {
+        let path = luna_file(&self.shared, target);
+        let data = match std::fs::read(&path) {
+            Ok(data) => data,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
+            Err(error) => return Err(error),
+        };
+        let mut lines = Vec::new();
+        let mut start = 0;
+        for line in data.split_inclusive(|byte| *byte == b'\n') {
+            let content = line.strip_suffix(b"\n").unwrap_or(line);
+            lines.extend(parse(String::from_utf8_lossy(content).trim_end_matches('\r')).map(|entry| (start, content.len(), entry)));
+            start += line.len();
+        }
+        let Some(at) = lines.iter().rposition(|(.., entry)| entry.id.as_deref() == Some(id)) else { return Ok(()) };
+        let found = &lines[at].2;
+        // An id written later stands in a line of its own, below the message.
+        let is_message = |entry: &Entry| entry.id.is_none() && (&entry.time, &entry.sender) == (&found.time, &found.sender);
+        let message = lines[..at].iter().find(|(.., entry)| found.text.is_empty() && is_message(entry));
+        let mut file = File::options().write(true).open(path)?;
+        for (start, length, _) in message.into_iter().chain([&lines[at]]) {
+            file.seek(SeekFrom::Start(*start as u64))?;
+            file.write_all(&vec![b' '; *length])?;
+        }
+        Ok(())
+    }
 }
 
 fn key(entry: &Entry) -> (String, String, String) {

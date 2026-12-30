@@ -21,6 +21,7 @@ use crate::{emoji, App, Message, INPUT_ID};
 pub const SEARCH_ID: &str = "emoji";
 const MAX_UNDO: usize = 100;
 const MAX_SUGGESTIONS: usize = 8;
+const MAX_SENT: usize = 50;
 const ERROR_TIME: Duration = Duration::from_secs(5);
 
 #[derive(Default)]
@@ -36,6 +37,10 @@ pub struct Composer {
     /// The message being answered and its number.
     pub reply: Option<(i64, Reply)>,
     completing: Option<Completing>,
+    /// What was sent here, the newest last.
+    sent: Vec<String>,
+    /// Which of them the arrows brought back. Changing the text ends that.
+    recalled: Option<usize>,
 }
 
 /// A nick being completed; the next Tab puts another one in its place.
@@ -91,6 +96,8 @@ pub enum Compose {
     Detach(usize),
     /// Starts to answer the message with this number, or stops.
     Reply(Option<i64>),
+    /// Brings back an older sent message, or a newer one.
+    Recall(bool),
     ForgetError,
 }
 
@@ -235,7 +242,32 @@ impl Composer {
     }
 
     fn is_empty(&self) -> bool {
-        self.content.is_empty() && self.files.is_empty() && self.reply.is_none()
+        self.content.is_empty() && self.files.is_empty() && self.reply.is_none() && self.sent.is_empty()
+    }
+
+    /// Remembers a message for the arrow up.
+    pub fn keep_sent(&mut self, text: &str) {
+        self.recalled = None;
+        if self.sent.last().is_none_or(|last| last != text) {
+            self.sent.push(text.into());
+            self.sent.drain(..self.sent.len().saturating_sub(MAX_SENT));
+        }
+    }
+
+    /// What an arrow brings in place of the text. None when it moves the cursor as usual.
+    fn recall(&self, up: bool) -> Option<Option<usize>> {
+        let text = self.text();
+        let Some(index) = self.recalled.filter(|index| self.sent.get(*index) == Some(&text)) else {
+            return (up && text.is_empty() && !self.sent.is_empty()).then(|| Some(self.sent.len() - 1));
+        };
+        // Inside of a longer message the cursor moves first.
+        let line = self.content.cursor().position.line;
+        let is_edge = if up { line == 0 } else { line + 1 >= self.content.line_count() };
+        is_edge.then(|| if up { Some(index.saturating_sub(1)) } else { Some(index + 1).filter(|index| *index < self.sent.len()) })
+    }
+
+    pub fn can_recall(&self) -> [bool; 2] {
+        [true, false].map(|up| self.recall(up).is_some())
     }
 
     /// Closes what is open above the field; false when nothing was.
@@ -279,6 +311,13 @@ impl App {
             Compose::Format(format) => {
                 composer.popup = None;
                 composer.change(markdown::apply(format, &composer.text(), composer.selected()), room);
+            }
+            Compose::Recall(up) => {
+                if let Some(index) = composer.recall(up) {
+                    let text = index.map(|index| composer.sent[index].clone()).unwrap_or_default();
+                    composer.set_text(&text);
+                    composer.recalled = index;
+                }
             }
             Compose::Undo => composer.step(true),
             Compose::Redo => composer.step(false),
@@ -407,6 +446,28 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn arrows_bring_back_what_was_sent() {
+        let mut composer = Composer::default();
+        let press = |composer: &mut Composer, up| {
+            let Some(index) = composer.recall(up) else { return "-".to_string() };
+            composer.set_text(&index.map(|index| composer.sent[index].clone()).unwrap_or_default());
+            composer.recalled = index;
+            composer.text()
+        };
+        assert_eq!(press(&mut composer, true), "-");
+        ["a", "b\nc", "b\nc", "d"].iter().for_each(|text| composer.keep_sent(text));
+        assert_eq!([true, true].map(|up| press(&mut composer, up)), ["d", "b\nc"]);
+        assert_eq!(press(&mut composer, true), "-", "the cursor is in the second line");
+        composer.content.move_to(Cursor { position: Position { line: 0, column: 0 }, selection: None });
+        assert_eq!([true, true].map(|up| press(&mut composer, up)), ["a", "a"], "the oldest one stays");
+        assert_eq!(press(&mut composer, false), "b\nc");
+        assert_eq!([false, false, false].map(|up| press(&mut composer, up)), ["d", "", "-"]);
+        press(&mut composer, true);
+        composer.set_text("d!");
+        assert_eq!([true, false].map(|up| press(&mut composer, up)), ["-", "-"], "changed by hand");
+    }
 
     fn paste(composer: &mut Composer, text: &str, room: usize) {
         composer.act(Action::Edit(Edit::Paste(Arc::new(text.to_string()))), room);

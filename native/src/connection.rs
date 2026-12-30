@@ -79,6 +79,7 @@ async fn run(settings: Settings, output: &mut mpsc::Sender<Event>) -> irc::error
     // For the ids of our own messages, by which others answer them.
     client.send_cap_req(&[Capability::EchoMessage])?;
     client.send_cap_req(&[Capability::AwayNotify])?;
+    client.send_cap_req(&[Capability::Custom("draft/message-redaction")])?;
     client.identify()?;
     let _ = output.send(Event::Ready(client.sender())).await;
 

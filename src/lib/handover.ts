@@ -116,6 +116,32 @@ export async function buildHandover(): Promise<string> {
   return JSON.stringify(file);
 }
 
+/** The same server, added here by hand before the clients met. */
+const twinOf = (fields: Json) =>
+  useMockStore.getState().servers.find((s) => s.host === fields.host && s.port === fields.port && s.name === fields.name);
+
+/** Servers that both clients had under different ids get ours everywhere, and one history. */
+export async function joinTwins(changes: Json): Promise<Json> {
+  for (const [id, change] of Object.entries<Json | null>(changes.servers ?? {})) {
+    const known = useMockStore.getState().servers.some((s) => s.id === id);
+    const twin = change && !known ? twinOf(change) : undefined;
+    if (!change || !twin) continue;
+    try {
+      await invoke("handover_same_server", { old: id, new: twin.id });
+    } catch (error) {
+      console.error("The histories of a server were not joined:", error);
+      continue;
+    }
+    // Its settings here are as good as those there, so only what was open is added.
+    const { channels, private: privateChats, chatRules } = change;
+    changes = { ...changes, servers: { ...changes.servers, [id]: { channels, private: privateChats, chatRules } } };
+    // An id is a whole text or the beginning of a key, as in `rename` of the native client.
+    const text = ['"', "|", "/"].reduce((json, end) => json.split(`"${id}${end}`).join(`"${twin.id}${end}`), JSON.stringify(changes));
+    changes = JSON.parse(text);
+  }
+  return changes;
+}
+
 function patchServer(id: string, change: Json) {
   const store = useMockStore.getState();
   const { channels = {}, private: privateChats = {}, chatRules = {}, avatar, disconnected, id: _id, ...fields } = change;
@@ -123,8 +149,8 @@ function patchServer(id: string, change: Json) {
   if (!known) {
     // A change of a server that was removed here in the meantime has no address.
     if (typeof fields.host !== "string" || typeof fields.name !== "string") return;
-    // Both clients had this one before they met; the native client takes over our id the next time it starts from here.
-    if (store.servers.some((s) => s.host === fields.host && s.port === fields.port && s.name === fields.name)) return;
+    // Only when `joinTwins` failed; the native client tries again the next time it starts from here.
+    if (twinOf(fields)) return;
     useMockStore.setState({ servers: [...store.servers, importedServer({ ...fields, channels: [] }, id, store.currentProfile)] });
   }
 
@@ -257,7 +283,7 @@ export async function receiveHandover(): Promise<void> {
     if (!text) return;
     const file = JSON.parse(text);
     if (file?.format !== "luna-irc-patch") throw new Error("unknown format");
-    applyChanges(file.changes);
+    applyChanges(await joinTwins(file.changes));
     flushStores();
     await invoke("handover_done");
   } catch (error) {

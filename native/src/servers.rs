@@ -13,7 +13,7 @@ use crate::reply;
 const TRUSTED: &str = "trusted-sites.json";
 
 const CLIENT: &str = "client.json";
-const SERVERS: &str = "servers.json";
+pub const FILE: &str = "servers.json";
 
 /// Fields missing in an older file get their default value.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -97,6 +97,21 @@ impl Server {
         if self.name.is_empty() { &self.host } else { &self.name }
     }
 
+    /// The password of a channel. It is kept as the command that joins with it, which the Tauri client understands too.
+    pub fn key(&self, channel: &str) -> Option<&str> {
+        self.startup.lines().find_map(|line| join_with_key(line).filter(|(name, _)| name.eq_ignore_ascii_case(channel))).map(|(_, key)| key)
+    }
+
+    pub fn set_key(&mut self, channel: &str, key: Option<&str>) {
+        if self.key(channel) == key {
+            return;
+        }
+        let other = |line: &&str| join_with_key(line).is_none_or(|(name, _)| !name.eq_ignore_ascii_case(channel));
+        let mut lines: Vec<String> = self.startup.lines().filter(other).map(String::from).collect();
+        lines.extend(key.map(|key| format!("/join {channel} {key}")));
+        self.startup = lines.join("\n");
+    }
+
     /// Whether a connection made with the other settings is still right.
     pub fn same_connection(&self, other: &Self) -> bool {
         let key = |server: &Self| {
@@ -105,6 +120,14 @@ impl Server {
         };
         key(self) == key(other)
     }
+}
+
+/// Reads `/join #channel key`.
+fn join_with_key(line: &str) -> Option<(&str, &str)> {
+    let mut words = line.trim().trim_start_matches('/').split_whitespace();
+    let is_join = words.next()?.eq_ignore_ascii_case("join");
+    let (channel, key) = (words.next()?, words.next()?);
+    (is_join && words.next().is_none() && !channel.contains(',')).then_some((channel, key))
 }
 
 /// When to show the message of the day.
@@ -387,7 +410,7 @@ pub fn new_id() -> String {
 /// Returns the servers, and a message when the file was unreadable. Such a file is kept under
 /// another name, so the next save does not destroy it.
 pub fn load(dir: &Path) -> (Vec<Server>, Option<String>) {
-    load_list(dir, SERVERS, "The server list")
+    load_list(dir, FILE, "The server list")
 }
 
 /// `what` names the list in the message.
@@ -407,7 +430,7 @@ pub fn load_list<T: serde::de::DeserializeOwned>(dir: &Path, name: &str, what: &
 }
 
 pub fn save(dir: &Path, servers: &[Server]) -> io::Result<()> {
-    write(dir, SERVERS, &serde_json::to_vec_pretty(servers)?)
+    write(dir, FILE, &serde_json::to_vec_pretty(servers)?)
 }
 
 /// An unreadable list only means that Luna asks again.
@@ -422,7 +445,7 @@ pub fn save_trusted(dir: &Path, hosts: &BTreeSet<String>) -> io::Result<()> {
 
 /// Forgets all settings and servers. The history stays.
 pub fn reset(dir: &Path) -> io::Result<()> {
-    for name in [crate::handover::FILE, CLIENT, TRUSTED, crate::alerts::FILE, crate::luna::FILE, crate::reactions::FILE, SERVERS] {
+    for name in [crate::handover::FILE, CLIENT, TRUSTED, crate::alerts::FILE, crate::luna::FILE, crate::reactions::FILE, FILE] {
         match std::fs::remove_file(dir.join(name)) {
             Err(error) if error.kind() != io::ErrorKind::NotFound => return Err(error),
             _ => {}

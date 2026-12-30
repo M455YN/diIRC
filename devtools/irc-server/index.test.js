@@ -60,7 +60,7 @@ test('two people talk, get kicked and leave', async () => {
 
 test('others see who is away', async () => {
   const ewa = connect('ewa');
-  await ewa.expect(/ CAP \* LS :away-notify$/);
+  await ewa.expect(/ CAP \* LS :away-notify /);
   ewa.send('CAP REQ :away-notify\r\nCAP REQ :sasl\r\nJOIN #away');
   await ewa.expect(/ ACK :away-notify$/);
   await ewa.expect(/ NAK :sasl$/);
@@ -77,6 +77,59 @@ test('others see who is away', async () => {
   await ewa.expect(/^:iza!\S+ AWAY$/);
   ewa.socket.destroy();
   iza.socket.destroy();
+});
+
+test('a channel has a password, flags and invitations', async () => {
+  const op = connect('op');
+  await op.expect(/ 376 /);
+  op.send('JOIN #k\r\nMODE #k +k tajne\r\nMODE #k +t\r\nMODE #k +x\r\nMODE #k');
+  await op.expect(/^:op!\S+ MODE #k \+k tajne$/);
+  await op.expect(/ 472 op x /);
+  await op.expect(/ 324 op #k \+tk \*$/);
+  const gość = connect('gosc');
+  await gość.expect(/ 376 /);
+  gość.send('JOIN #k zle');
+  await gość.expect(/ 475 gosc #k /);
+  gość.send('JOIN #k tajne\r\nTOPIC #k :x\r\nMODE #k +i');
+  await gość.expect(/ JOIN #k$/);
+  await gość.expect(/ 482 gosc #k /);
+  gość.send('PART #k');
+  op.send('MODE #k -k *\r\nMODE #k +i\r\nMODE #k +s');
+  await op.expect(/ MODE #k \+s$/);
+  gość.send('LIST\r\nJOIN #k');
+  await gość.expect(/ 473 gosc #k /);
+  assert.doesNotMatch(gość.text(), / 322 gosc #k /);
+  op.send('LIST\r\nNAMES #k\r\nINVITE gosc #k');
+  await op.expect(/ 322 op #k /);
+  await op.expect(/ 341 op gosc #k$/);
+  await gość.expect(/ INVITE gosc :#k$/);
+  gość.send('JOIN #k');
+  await op.expect(/^:gosc!\S+ JOIN #k$/);
+  op.socket.destroy();
+  gość.socket.destroy();
+});
+
+test('messages have ids and can be deleted', async () => {
+  const [ola, jan, old] = ['ola2', 'jan2', 'old2'].map(connect);
+  for (const one of [ola, jan]) one.send('CAP REQ :message-tags\r\nCAP REQ :echo-message\r\nCAP REQ :draft/message-redaction');
+  for (const one of [ola, jan, old]) {
+    await one.expect(/ 376 /);
+    one.send('JOIN #r');
+    await one.expect(/ 366 \S+ #r /);
+  }
+  ola.send('@+draft/reply=x;evil=1 PRIVMSG #r :sekret');
+  const id = /msgid=([^;]+);\+draft\/reply=x :ola2!/.exec(await jan.expect(/ PRIVMSG #r :sekret$/))[1];
+  await ola.expect(/^@msgid=.* PRIVMSG #r :sekret$/);
+  await old.expect(/^:ola2!\S+ PRIVMSG #r :sekret$/);
+  jan.send(`REDACT #r ${id}`);
+  await jan.expect(/ FAIL REDACT REDACT_FORBIDDEN #r /);
+  ola.send(`REDACT #r ${id} :literówka`);
+  await jan.expect(/^:ola2!\S+ REDACT #r \S+ :literówka$/);
+  await ola.expect(/^:ola2!\S+ REDACT #r /);
+  ola.send(`REDACT #r ${id}`);
+  await ola.expect(/ FAIL REDACT UNKNOWN_MSGID #r /);
+  assert.doesNotMatch(old.text(), /REDACT/);
+  for (const one of [ola, jan, old]) one.socket.destroy();
 });
 
 test('a taken nick is refused and another one accepted', async () => {

@@ -134,6 +134,33 @@ pub async fn handover_done(app: AppHandle) -> Result<(), String> {
     tokio::fs::remove_file(data_dir(&app)?.join(TO_TAURI)).await.map_err(|error| error.to_string())
 }
 
+/// Both clients had this server under different ids. The native one, which has just closed, joins the histories
+/// and takes over our id.
+#[cfg(desktop)]
+#[tauri::command]
+pub async fn handover_same_server(app: AppHandle, old: String, new: String) -> Result<(), String> {
+    let program = native_program(&data_dir(&app)?, &app.package_info().version)?;
+    let mut command = command(&program);
+    command.args(["--same-server", &old, &new]);
+    let mut child = command.spawn().map_err(|error| error.to_string())?;
+    // It takes a moment; one that does not know the argument would never end.
+    for _ in 0..300 {
+        match child.try_wait() {
+            Ok(Some(status)) if status.success() => return Ok(()),
+            Ok(Some(status)) => return Err(format!("the native client failed: {status}")),
+            Ok(None) => tokio::time::sleep(Duration::from_millis(100)).await,
+            Err(error) => return Err(error.to_string()),
+        }
+    }
+    Err("the native client does not answer".into())
+}
+
+#[cfg(mobile)]
+#[tauri::command]
+pub async fn handover_same_server(_old: String, _new: String) -> Result<(), String> {
+    Err("not_found".into())
+}
+
 /// Writes the whole file or nothing. It holds passwords, so only the user may read it.
 async fn write_private(path: &Path, content: &str) -> std::io::Result<()> {
     let temporary = path.with_extension("tmp");

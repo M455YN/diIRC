@@ -29,8 +29,10 @@ const MAX_IMAGE_BYTES: usize = 10 * 1024 * 1024;
 const MAX_PAGE_BYTES: usize = 512 * 1024;
 /// Largest image in memory while it is made smaller.
 const MAX_DECODED_BYTES: u64 = 200 * 1024 * 1024;
-/// Pictures kept in memory; older ones are downloaded again when scrolled to.
-const MAX_KEPT_BYTES: usize = 32 * 1024 * 1024;
+/// Pictures out of sight that are kept in memory, most of them compressed; older ones are downloaded again when scrolled to.
+const MAX_KEPT_BYTES: usize = 8 * 1024 * 1024;
+/// Smaller pictures, like avatars, stay as they are.
+const MIN_PACKED_BYTES: usize = 32 * 1024;
 const CORNER: f32 = 8.0;
 /// Describes public tweets, as X itself does not without an account.
 const TWEETS: &str = "https://api.fxtwitter.com/status/";
@@ -123,6 +125,49 @@ pub struct Picture {
     /// On the screen, before scaling to the space there is.
     pub size: Size,
     bytes: usize,
+    packed: Option<Packed>,
+}
+
+/// A compressed preview, some 20 times smaller, from which the picture is made again without the network.
+#[derive(Debug, Clone)]
+pub struct Packed {
+    file: Arc<[u8]>,
+    size: Size,
+    corner: f32,
+}
+
+impl Packed {
+    fn new(pixels: &RgbaImage, size: Size, corner: f32) -> Option<Self> {
+        let mut file = Cursor::new(Vec::new());
+        if pixels.pixels().all(|pixel| pixel.0[3] == 255) {
+            let plain = DynamicImage::ImageRgba8(pixels.clone()).into_rgb8();
+            image::codecs::jpeg::JpegEncoder::new_with_quality(&mut file, 90).encode_image(&plain).ok()?;
+        } else {
+            // JPEG has no transparency.
+            pixels.write_to(&mut file, ImageFormat::WebP).ok()?;
+        }
+        Some(Self { file: file.into_inner().into(), size, corner })
+    }
+
+    fn unpack(self) -> Option<Picture> {
+        let pixels = open(&self.file)?.into_rgba8();
+        Some(Picture::new(pixels, self.size, self.corner, Some(self)))
+    }
+}
+
+impl Picture {
+    fn new(mut pixels: RgbaImage, size: Size, corner: f32, packed: Option<Packed>) -> Self {
+        round_corners(&mut pixels, corner);
+        let (width, height) = pixels.dimensions();
+        let bytes = pixels.into_raw();
+        Self { size, bytes: bytes.len(), handle: Handle::from_rgba(width, height, bytes), packed }
+    }
+}
+
+/// How to get a preview that came into view.
+pub enum Source {
+    Kept(Packed),
+    Network,
 }
 
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -161,8 +206,8 @@ pub enum Content {
 pub enum State {
     Loading,
     Ready(Content),
-    /// Removed to save memory; its place stays the same.
-    Dropped(Size),
+    /// Out of sight and reduced to save memory; its place stays the same.
+    Dropped(Size, Option<Packed>),
 }
 
 /// The previews, by the address they come from.
@@ -172,6 +217,10 @@ pub struct Media {
     /// Images folded by the user.
     pub folded: HashSet<String>,
     clock: u64,
+    /// What is in or near the visible part of the open conversation.
+    near: HashSet<String>,
+    /// The server and the name of that conversation.
+    chat: (String, String),
 }
 
 impl Media {
@@ -183,35 +232,71 @@ impl Media {
     pub fn replaces(&self, url: &str) -> bool {
         match self.get(url) {
             Some(State::Ready(content)) => matches!(content, Content::Picture(_) | Content::Video),
-            Some(State::Dropped(_)) => true,
+            Some(State::Dropped(..)) => true,
             _ => matches!(kind(url), Kind::Image | Kind::Video),
         }
     }
 
-    /// The preview came into view. Returns whether it has to be downloaded.
-    pub fn show(&mut self, url: &str) -> bool {
+    /// The preview came close to the visible part. Returns where to get it from, unless it is there or on its way.
+    pub fn show(&mut self, url: &str) -> Option<Source> {
         self.clock += 1;
+        self.near.insert(url.to_string());
         if let Some((state, used)) = self.entries.get_mut(url) {
             *used = self.clock;
-            if !matches!(state, State::Dropped(_)) {
-                return false;
+            match state {
+                // It keeps its place in the meantime.
+                State::Dropped(_, Some(packed)) => return Some(Source::Kept(packed.clone())),
+                State::Dropped(_, None) => {}
+                _ => return None,
             }
         }
         self.entries.insert(url.to_string(), (State::Loading, self.clock));
-        true
+        Some(Source::Network)
     }
 
     pub fn loaded(&mut self, url: String, content: Content) {
         self.clock += 1;
         self.entries.insert(url, (State::Ready(content), self.clock));
-        let mut pictures: Vec<_> = self.entries.values_mut().filter(|(state, _)| matches!(state, State::Ready(Content::Picture(_)))).collect();
-        pictures.sort_by_key(|(_, used)| std::cmp::Reverse(*used));
+        self.reduce();
+    }
+
+    /// The preview went far out of the visible part.
+    pub fn hide(&mut self, url: &str) {
+        if self.near.remove(url) {
+            self.reduce();
+        }
+    }
+
+    /// Nothing tells what goes out of sight together with the whole conversation.
+    pub fn opened(&mut self, server: &str, chat: &str) {
+        if (self.chat.0.as_str(), self.chat.1.as_str()) != (server, chat) {
+            self.chat = (server.to_string(), chat.to_string());
+            self.near.clear();
+            self.reduce();
+        }
+    }
+
+    /// Frees the pixels of everything out of sight, and what was seen the longest ago completely.
+    fn reduce(&mut self) {
+        let is_picture = |state: &State| matches!(state, State::Ready(Content::Picture(_)) | State::Dropped(_, Some(_)));
+        let mut far: Vec<_> = self.entries.iter_mut().filter(|(url, (state, _))| is_picture(state) && !self.near.contains(*url)).map(|(_, entry)| entry).collect();
+        far.sort_by_key(|(_, used)| std::cmp::Reverse(*used));
         let mut kept = 0;
-        for (index, (state, _)) in pictures.into_iter().enumerate() {
+        for (state, _) in far {
             if let State::Ready(Content::Picture(picture)) = state {
-                kept += picture.bytes;
-                if index > 0 && kept > MAX_KEPT_BYTES {
-                    *state = State::Dropped(picture.size);
+                if picture.bytes < MIN_PACKED_BYTES {
+                    kept += picture.bytes;
+                    if kept > MAX_KEPT_BYTES {
+                        *state = State::Dropped(picture.size, None);
+                    }
+                    continue;
+                }
+                *state = State::Dropped(picture.size, picture.packed.take());
+            }
+            if let State::Dropped(_, packed) = state {
+                kept += packed.as_ref().map_or(0, |packed| packed.file.len());
+                if kept > MAX_KEPT_BYTES {
+                    *packed = None;
                 }
             }
         }
@@ -370,12 +455,20 @@ pub async fn load(url: String, max: Size, scale: f32) -> Content {
     }
 }
 
+/// Makes a picture again that was out of sight.
+pub async fn unpack(packed: Packed) -> Content {
+    let picture = tokio::task::spawn_blocking(move || packed.unpack()).await;
+    picture.ok().flatten().map_or(Content::Nothing, Content::Picture)
+}
+
 async fn load_with(client: &Client, headers: HeaderMap, url: String, max: Size, scale: f32) -> Content {
     match download(client, headers, &url).await {
         Ok(Found::Image(bytes)) => {
             let is_thumbnail = url.starts_with(THUMBNAILS);
+            // Larger ones are for the viewer, which forgets them.
+            let packs = max == PREVIEW;
             let (max, corner) = if url.starts_with(AVATARS) { (Size::new(AVATAR, AVATAR), AVATAR / 2.0) } else { (max, CORNER) };
-            let decoded = tokio::task::spawn_blocking(move || decode(&bytes, max, scale, corner, is_thumbnail)).await;
+            let decoded = tokio::task::spawn_blocking(move || decode(&bytes, max, scale, corner, is_thumbnail, packs)).await;
             decoded.ok().flatten().map_or(Content::Nothing, Content::Picture)
         }
         Ok(Found::Video) => Content::Video,
@@ -386,7 +479,7 @@ async fn load_with(client: &Client, headers: HeaderMap, url: String, max: Size, 
 }
 
 /// shortcut: animations show their first frame; keeping all frames would need many times the memory.
-fn decode(bytes: &[u8], max: Size, scale: f32, corner: f32, is_thumbnail: bool) -> Option<Picture> {
+fn decode(bytes: &[u8], max: Size, scale: f32, corner: f32, is_thumbnail: bool, packs: bool) -> Option<Picture> {
     // One at a time, because a photo needs far more memory than its preview.
     static ONE: Mutex<()> = Mutex::new(());
     let _one = ONE.lock().unwrap_or_else(|error| error.into_inner());
@@ -404,12 +497,10 @@ fn decode(bytes: &[u8], max: Size, scale: f32, corner: f32, is_thumbnail: bool) 
     if width < image.width() {
         image = image.thumbnail_exact(width, height.max(1));
     }
-    let mut pixels = image.into_rgba8();
+    let pixels = image.into_rgba8();
     let corner = corner * pixels.width() as f32 / size.width;
-    round_corners(&mut pixels, corner);
-    let (width, height) = pixels.dimensions();
-    let bytes = pixels.into_raw();
-    Some(Picture { size, bytes: bytes.len(), handle: Handle::from_rgba(width, height, bytes) })
+    let packed = if packs && pixels.len() >= MIN_PACKED_BYTES { Packed::new(&pixels, size, corner) } else { None };
+    Some(Picture::new(pixels, size, corner, packed))
 }
 
 /// Reads an image the right way up, unless it is too large.
@@ -444,15 +535,13 @@ pub fn logo_from(bytes: &[u8]) -> Option<String> {
 /// A small square from an image file; None for other files.
 pub fn thumbnail(bytes: &[u8]) -> Option<Picture> {
     let side = 2 * THUMBNAIL as u32;
-    let mut pixels = open(bytes)?.resize_to_fill(side, side, FilterType::Triangle).into_rgba8();
-    round_corners(&mut pixels, 2.0 * CORNER);
-    let bytes = pixels.into_raw();
-    Some(Picture { size: Size::new(THUMBNAIL, THUMBNAIL), bytes: bytes.len(), handle: Handle::from_rgba(side, side, bytes) })
+    let pixels = open(bytes)?.resize_to_fill(side, side, FilterType::Triangle).into_rgba8();
+    Some(Picture::new(pixels, Size::new(THUMBNAIL, THUMBNAIL), 2.0 * CORNER, None))
 }
 
 /// The logo from the settings of a server, ready to be shown.
 pub fn logo(png: &str, size: f32, corner: f32) -> Option<Picture> {
-    decode(&BASE64.decode(png).ok()?, Size::new(size, size), 2.0, corner, false)
+    decode(&BASE64.decode(png).ok()?, Size::new(size, size), 2.0, corner, false, false)
 }
 
 /// Turns an image file into the picture shown to other Lunas: a `data:` address of at most `max` characters.
@@ -791,18 +880,29 @@ mod tests {
     }
 
     #[test]
-    fn old_pictures_make_room_and_failures_are_tried_again() {
+    fn pictures_out_of_sight_make_room_and_failures_are_tried_again() {
         let mut media = Media::default();
-        let picture = |megabytes: usize| Content::Picture(Picture { handle: Handle::from_rgba(1, 1, vec![0; 4]), size: PREVIEW, bytes: megabytes * 1024 * 1024 });
+        let packed = |megabytes: usize| Packed { file: vec![0; megabytes * 1024 * 1024].into(), size: PREVIEW, corner: 0.0 };
+        let picture = |megabytes| Content::Picture(Picture { handle: Handle::from_rgba(1, 1, vec![0; 4]), size: PREVIEW, bytes: MIN_PACKED_BYTES, packed: Some(packed(megabytes)) });
+        media.opened("s", "#a");
         for name in ["a", "b", "c"] {
-            assert!(media.show(name));
-            assert!(!media.show(name), "already loading");
-            media.loaded(name.into(), picture(12));
-            media.show("a");
+            assert!(matches!(media.show(name), Some(Source::Network)));
+            assert!(media.show(name).is_none(), "already loading");
+            media.loaded(name.into(), picture(3));
         }
-        assert!(matches!(media.get("b"), Some(State::Dropped(size)) if *size == PREVIEW), "shown the longest ago");
-        assert!(matches!(media.get("a"), Some(State::Ready(_))) && media.replaces("b"));
-        assert!(media.show("b"), "comes back when it is seen again");
+        assert!(["a", "b", "c"].iter().all(|name| matches!(media.get(name), Some(State::Ready(_)))), "all are visible");
+        media.hide("b");
+        assert!(matches!(media.get("b"), Some(State::Dropped(size, Some(_))) if *size == PREVIEW) && media.replaces("b"));
+        assert!(matches!(media.show("b"), Some(Source::Kept(_))), "without the network");
+        media.hide("b");
+        media.loaded("b".into(), picture(3));
+        assert!(matches!(media.get("b"), Some(State::Dropped(..))), "out of sight again before it was ready");
+        media.opened("s", "#a");
+        assert!(matches!(media.get("a"), Some(State::Ready(_))), "still the same conversation");
+        media.opened("s", "#b");
+        assert!(matches!(media.get("c"), Some(State::Dropped(_, Some(_)))));
+        assert!(matches!(media.get("a"), Some(State::Dropped(_, None))), "seen the longest ago");
+        assert!(matches!(media.show("a"), Some(Source::Network)));
 
         let link = "https://a.pl/x.png";
         assert!(media.replaces(link), "an image, judging by the address");
@@ -810,7 +910,26 @@ mod tests {
         media.loaded(link.into(), Content::Nothing);
         assert!(!media.replaces(link), "the link comes back when there is no image");
         media.retry();
-        assert!(media.show(link));
+        assert!(media.show(link).is_some());
+    }
+
+    #[test]
+    fn a_picture_looks_the_same_after_it_was_out_of_sight() {
+        for alpha in [255, 100] {
+            let photo = RgbaImage::from_fn(200, 100, |x, y| image::Rgba([x as u8, y as u8 * 2, 90, alpha]));
+            let mut file = Cursor::new(Vec::new());
+            photo.write_to(&mut file, ImageFormat::Png).unwrap();
+            let before = decode(file.get_ref(), PREVIEW, 1.0, CORNER, false, true).unwrap();
+            let after = before.packed.clone().unwrap().unpack().unwrap();
+            assert_eq!((after.size, after.bytes), (before.size, before.bytes));
+            assert!(after.packed.is_some_and(|packed| packed.file.len() * 5 < before.bytes), "much smaller");
+            let pixels = |picture: &Picture| match &picture.handle {
+                Handle::Rgba { pixels, .. } => pixels.clone(),
+                _ => panic!("not pixels"),
+            };
+            let (before, after) = (pixels(&before), pixels(&Picture { packed: None, ..after }));
+            assert!(before.iter().zip(after.iter()).all(|(a, b)| a.abs_diff(*b) < 12));
+        }
     }
 
     #[test]

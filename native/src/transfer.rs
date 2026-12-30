@@ -167,7 +167,7 @@ pub fn is_same(one: &Server, other: &Server) -> bool {
 }
 
 /// Whether an id can be the name of a folder.
-fn is_id(id: &str) -> bool {
+pub fn is_id(id: &str) -> bool {
     !id.is_empty() && id.len() <= 64 && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
 }
 

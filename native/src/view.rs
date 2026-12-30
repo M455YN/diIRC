@@ -1,6 +1,7 @@
 //! The interface. Sizes, colours and texts follow the React client (`src/components`, `src/locales`).
 
 mod changelog;
+mod channels;
 mod composer;
 mod features;
 mod form;
@@ -8,6 +9,7 @@ mod message_menu;
 mod markdown;
 mod palette;
 mod person;
+mod quick;
 mod search;
 mod settings;
 
@@ -40,6 +42,7 @@ use crate::repaint::{as_log, as_one_area};
 use crate::servers::{Client, Colors, Motd, Names, Status};
 use crate::{dates, events, update};
 use crate::reactions;
+use crate::channels::Do;
 use crate::reply::{self, Reply};
 use crate::{App, Card, Link, Message, Offer, Over, Panel, Person, Prompt, Rule, Session, Viewer, FOUND_ID, LINES_ID, NEW_ID, PERSON_ID, PROMPT_ID};
 
@@ -71,6 +74,7 @@ macro_rules! icons {
     };
 }
 icons! {
+    ARROW_TO_END = "arrow-down-to-line";
     AT = "at-sign";
     BELL = "bell";
     CALENDAR = "calendar";
@@ -107,6 +111,7 @@ icons! {
     LANGUAGES = "languages";
     LAYOUT = "layout-list";
     LINK = "link-2";
+    LOCK = "lock";
     LOG_OUT = "log-out";
     KING = "chess-king";
     KNIGHT = "chess-knight";
@@ -119,6 +124,8 @@ icons! {
     NEWEST = "arrow-down-wide-narrow";
     OLDEST = "arrow-up-narrow-wide";
     PALETTE = "palette";
+    PENCIL = "pencil";
+    SLIDERS = "sliders-horizontal";
     REFRESH = "refresh-cw";
     RESET = "rotate-ccw";
     SHIELD = "shield-check";
@@ -288,6 +295,7 @@ impl App {
         // Those that are not shown keep their place, or the windows above would appear again.
         layers = layers.push(self.card.as_ref().zip(session).map(|(card, session)| responsive(move |window| self.person_card(session, card, window))));
         layers = layers.push(self.person_menu.as_ref().zip(session).map(|(menu, session)| menu.view(self, session)));
+        layers = layers.push(self.channel_menu.as_ref().zip(session).map(|(menu, session)| menu.view(session)));
         layers = layers.push(self.message_menu.as_ref().zip(session).map(|(menu, session)| menu.view(self, session)));
         layers = layers.push(session.filter(|_| self.menu).map(|session| {
             let left = if shown(Panel::Servers) { 80.0 } else { 8.0 };
@@ -306,6 +314,8 @@ impl App {
             }
         } else if let (true, Some(session)) = (self.removing, session) {
             layers = layers.push(dialog(removal(session), true));
+        } else if let Some(deleting) = &self.deleting {
+            layers = layers.push(dialog(deleting.view(), true));
         } else if let Some(name) = &self.leaving {
             layers = layers.push(dialog(leaving(name), true));
         } else if let Some(window) = &self.settings {
@@ -322,6 +332,8 @@ impl App {
             } else if let Some(viewer) = &self.viewer {
                 layers = layers.push(viewer.view());
             }
+        } else if let Some(window) = &self.channel {
+            layers = layers.push(dialog(window.view(self), true));
         } else if let Some(prompt) = &self.prompt {
             layers = layers.push(dialog(prompt.view(), true));
         } else if let Some(link) = &self.link {
@@ -348,6 +360,9 @@ impl App {
         }
         if let Some(shown) = self.extensions.dialogs.front() {
             layers = layers.push(dialog(features::extension_dialog(shown), true));
+        }
+        if let Some(window) = &self.quick {
+            layers = layers.push(framed(quick::view(window, self.quick_entries()), 0.0, true));
         }
         layers.into()
     }
@@ -405,15 +420,8 @@ impl App {
     }
 
     /// Channels and private conversations of the open server.
-    fn sidebar<'a>(&'a self, session: &'a Session) -> Element<'a, Message> {
-        let title = row![
-            container(text(session.server.title()).size(16).font(SEMIBOLD).color(colors().title).wrapping(text::Wrapping::None)).width(Fill).clip(true),
-            icon(CHEVRON_DOWN, 20.0, colors().title),
-        ]
-        .height(Fill)
-        .align_y(Center);
-        let header = button(title).width(Fill).height(46).padding([0, 12]).style(flat(None, 0.0)).on_press(Message::Menu);
-
+    /// The channels, and below them the private conversations. Those take the height they need, up to a half.
+    fn chats<'a>(&'a self, session: &'a Session, height: f32) -> Element<'a, Message> {
         let connected = session.sender.is_some();
         let mut channels = Vec::new();
         for (key, buffer) in &session.model.buffers {
@@ -451,24 +459,35 @@ impl App {
         let top = column![
             space().height(8),
             messages,
+            quick::open(),
             space().height(8),
             bar(Fill, 1, colors().line, border::radius(0)),
             space().height(8),
             section(t("Text channels", "Kanały tekstowe").into(), t("Join channel", "Dołącz do kanału"), connected.then_some(Message::Prompt(true))),
             channels,
         ];
-        let split = container(bar(40, 3, colors().solid, border::radius(2))).center_x(Fill).center_y(8);
+        let split = container(bar(Fill, 1, colors().line, border::radius(0))).padding([4, 12]);
         let private = format!("{} ({count})", t("Private messages", "Wiadomości prywatne"));
         let bottom = column![
             container(section(private, t("Start private message", "Rozpocznij prywatną wiadomość"), Some(Message::Prompt(false)))).padding([4, 12]),
-            scroll(container(people).padding([0, 12])).height(Fill),
+            scroll(container(people).padding(padding::horizontal(12).bottom(8))),
         ];
+        column![scroll(container(top).padding([0, 12])).height(Fill), split, container(bottom).max_height(height / 2.0)].into()
+    }
+
+    fn sidebar<'a>(&'a self, session: &'a Session) -> Element<'a, Message> {
+        let title = row![
+            container(text(session.server.title()).size(16).font(SEMIBOLD).color(colors().title).wrapping(text::Wrapping::None)).width(Fill).clip(true),
+            icon(CHEVRON_DOWN, 20.0, colors().title),
+        ]
+        .height(Fill)
+        .align_y(Center);
+        let header = button(title).width(Fill).height(46).padding([0, 12]).style(flat(None, 0.0)).on_press(Message::Menu);
+
         let mut panel = column![
             header,
             bar(Fill, 2, colors().edge, border::radius(0)),
-            scroll(container(top).padding([0, 12])).height(FillPortion(1)),
-            split,
-            bottom.height(FillPortion(1)),
+            responsive(move |size| self.chats(session, size.height)),
         ];
         let history_errors = self.sessions.iter().filter_map(|session| session.model.history_error.as_ref());
         for error in self.error.iter().chain(history_errors) {
@@ -500,6 +519,14 @@ impl App {
         if muted {
             content = content.push(icon(BELL_OFF, 16.0, colors().faint));
         }
+        let session = &self.sessions[self.active];
+        if channel && session.server.key(key).is_some() {
+            content = content.push(icon(LOCK, 14.0, AMBER));
+        }
+        let temporary = channel && session.is_temporary(key);
+        if temporary {
+            content = content.push(icon(BOOKMARK, 14.0, colors().faint));
+        }
         let background = if selected { Some(colors().line) } else { unread.then(|| if channel { INDIGO } else { ROSE }.scale_alpha(0.15)) };
         let entry = button(content)
             .width(Fill)
@@ -516,8 +543,13 @@ impl App {
             let label = if muted { t("Unmute channel", "Włącz powiadomienia kanału") } else { t("Mute channel", "Wycisz kanał") };
             actions = actions.push(action(if muted { BELL_OFF } else { BELL }, Message::Mute, label));
         }
+        if temporary {
+            let label = t("Temporary channel (gone after a restart): click to keep it", "Kanał tymczasowy (znika po restarcie): kliknij, żeby go zachować");
+            actions = actions.push(action(BOOKMARK, |name| Message::Channel(Do::Keep(name)), label));
+        }
         let actions = actions.push(action(X, Message::Leave, label));
-        hover(stack![entry, mark], container(actions).align_right(Fill).center_y(Fill).padding(padding::right(8)))
+        let content = hover(stack![entry, mark], container(actions).align_right(Fill).center_y(Fill).padding(padding::right(8)));
+        if channel { mouse_area(content).on_right_press(Message::Channel(Do::Menu(buffer.name.clone()))).into() } else { content }
     }
 
     fn header<'a>(&'a self, session: &'a Session, buffer: &'a Buffer) -> Element<'a, Message> {
@@ -558,6 +590,10 @@ impl App {
         };
         if is_channel(key) {
             header = header.push(space().width(4)).push(bar(1, 16, colors().line, border::radius(0))).push(space().width(4));
+        }
+        if is_channel(key) && session.sender.is_some() {
+            let edit = button(icon(PENCIL, 14.0, colors().muted)).padding(4).style(flat(None, 4.0)).on_press(Message::Channel(Do::Topic));
+            header = header.push(tooltip(edit, tip_box(t("Edit channel topic", "Edytuj temat kanału")), tooltip::Position::Bottom));
         }
         header = header.push(container(topic).width(Fill).clip(true));
         let shows_status = match self.client.status {
@@ -662,11 +698,13 @@ impl App {
             let compact = !is_new && previous.is_some_and(|previous| continues(previous, line));
             let name = line.nick.as_deref().map(|nick| session.model.display_name(nick, names));
             let number = buffer.first + index as i64;
-            lines = lines.push(mouse_area(message(line, number, name, compact, &look)).on_right_press(Message::MessageMenu(number)));
+            let shown = message(line, number, name, compact, &look);
+            lines = lines.push(if line.deleted { shown } else { mouse_area(shown).on_right_press(Message::MessageMenu(number)).into() });
             previous = Some(line);
         }
 
-        let lines = scrollable(as_log(lines, buffer.first))
+        let lines = scrollable(as_log(lines, buffer.first, Message::Away))
+            .auto_scroll(true)
             .id(LINES_ID)
             .direction(Direction::Vertical(Scrollbar::new().width(12).scroller_width(8).spacing(0)))
             .style(|_, status| scroll_style(status, Some(colors().side)))
@@ -674,6 +712,20 @@ impl App {
             .height(Fill)
             .width(Fill);
         let mut above = stack![lines];
+        if let Some(end) = self.away {
+            let label = text(t("Jump to latest", "Przejdź do najnowszych")).size(12).font(SEMIBOLD).color(Color::WHITE);
+            let mut label = row![icon(ARROW_TO_END, 16.0, Color::WHITE), label].spacing(8).align_y(Center);
+            let seen = usize::try_from(end - buffer.first).unwrap_or(0);
+            let new = buffer.lines.iter().skip(seen).filter(|line| line.nick.is_some()).count();
+            if new > 0 {
+                label = label.push(badge(new, true));
+            }
+            let style = |theme: &Theme, status| motion::Style { border: border::rounded(16), ..filled(INDIGO, Color::WHITE)(theme, status) };
+            let jump = button(label).padding([8, 12]).style(style).on_press(Message::ShowNewest);
+            // Not see-through, since the text of the chat is below.
+            let jump = container(jump).style(|_| container::background(colors().chat).border(border::rounded(16)));
+            above = above.push(container(jump).padding(padding::all(16).right(28)).align_right(Fill).align_bottom(Fill));
+        }
         if let Some(popup) = &self.composer.popup {
             let close = Message::Compose(Compose::Popup(None));
             above = above.push(mouse_area(space().width(Fill).height(Fill)).on_press(close));
@@ -876,7 +928,7 @@ impl App {
             container(line).height(18).into()
         });
         let both = Direction::Both { vertical: Scrollbar::new().width(8).scroller_width(6), horizontal: Scrollbar::new().width(8).scroller_width(6) };
-        let content = scrollable(container(column(lines)).padding(16)).direction(both).style(|_, status| scroll_style(status, None)).width(Fill);
+        let content = scrollable(container(column(lines)).padding(16)).auto_scroll(true).direction(both).style(|_, status| scroll_style(status, None)).width(Fill);
         let policy = pick(motd_choices(self.client.motd), &(session.server.motd, false), |(motd, nowhere)| Message::Motd(motd, nowhere));
         let mut content = column![container(content).max_height(420).style(|_| container::background(colors().card).border(border::rounded(8).width(1).color(colors().edge)))].spacing(8);
         if self.client.motd_previews {
@@ -1116,6 +1168,27 @@ fn removal(session: &Session) -> Element<'_, Message> {
     .into()
 }
 
+impl crate::Deleting {
+    /// Asks before a message is deleted.
+    fn view(&self) -> Element<'_, Message> {
+        let delete = button(text(t("Delete", "Usuń")).font(MEDIUM)).padding([9, 16]).style(filled(color!(0xe11d48), Color::WHITE));
+        let about = t(
+            "The server will ask the clients of others to hide it. Those with older clients or with their own logs may still have it.",
+            "Serwer poprosi programy innych osób o jej ukrycie. Kto ma starszy program albo własne logi, nadal może ją mieć.",
+        );
+        let said = container(text(&self.text).color(colors().body).line_height(LINE).wrapping(WRAP)).max_height(100).clip(true);
+        column![
+            text(t("Delete message?", "Usunąć wiadomość?")).size(24).font(BOLD).color(colors().title).width(Fill).align_x(Center),
+            setting(said),
+            text(about).color(colors().muted).wrapping(WRAP).width(Fill).align_x(Center),
+            row![space().width(Fill), cancel(), delete.on_press(Message::ConfirmDelete)].spacing(8),
+        ]
+        .spacing(16)
+        .width(400)
+        .into()
+    }
+}
+
 /// Asks before a channel is left.
 fn leaving(name: &str) -> Element<'_, Message> {
     let leave = button(text(t("Leave channel", "Opuść kanał")).font(MEDIUM)).padding([9, 16]).style(filled(color!(0xe11d48), Color::WHITE));
@@ -1202,6 +1275,7 @@ fn server_menu(session: &Session) -> Element<'_, Message> {
         entry(t("Server settings", "Ustawienia serwera"), SETTINGS, colors().muted, Some(Message::EditServer)),
         entry(t("Server notifications", "Powiadomienia serwera"), BELL, colors().muted, Some(Message::Alerts(Scope::Server(session.server.id.clone())))),
         entry(t("Join channel", "Dołącz do kanału"), PLUS, colors().muted, join),
+        entry(t("Channel list", "Lista kanałów"), LIST, colors().muted, session.sender.is_some().then_some(Message::Channel(Do::List))),
         connection,
         entry(t("Remove server", "Usuń serwer"), TRASH, ROSE, Some(Message::Remove)),
     ])
@@ -1224,8 +1298,12 @@ fn sheet(content: Element<'_, Message>, can_close: bool) -> Element<'_, Message>
 
 /// Shows a window above the app. A click outside closes it when it can be closed.
 fn dialog(content: Element<'_, Message>, can_close: bool) -> Element<'_, Message> {
+    framed(content, 24.0, can_close)
+}
+
+fn framed(content: Element<'_, Message>, padding: f32, can_close: bool) -> Element<'_, Message> {
     let card = container(content)
-        .padding(24)
+        .padding(padding)
         .style(|_| container::background(colors().dialog).border(border::rounded(8).width(1).color(colors().line)));
     let appearing = Shown::default();
     let shown = appearing.clone();
@@ -1329,8 +1407,12 @@ impl Prompt {
         column![
             text(heading).size(20).font(BOLD).color(colors().title).width(Fill).align_x(Center),
             input,
-            row![space().width(Fill), cancel(), primary(action).on_press(Message::PromptSubmit)].spacing(8),
         ]
+        .push(self.channel.then(|| {
+            let about = t("You will not join this channel again after restarting the app.", "Po restarcie aplikacji kanał nie otworzy się sam.");
+            switch(t("Join temporarily", "Dołącz tymczasowo"), about, self.temporary, Message::PromptTemporary)
+        }))
+        .push(row![space().width(Fill), cancel(), primary(action).on_press(Message::PromptSubmit)].spacing(8))
         .spacing(16)
         .width(360)
         .into()
@@ -1461,7 +1543,13 @@ fn message<'a>(line: &'a Line, number: i64, name: Option<&'a str>, continued: bo
     let name = name.unwrap_or(nick);
     let me = line.mention.then_some(look.me);
     let mut writer = markdown::Writer::new(&line.text, (&line.time, nick), me, look.client, look.media, look.revealed);
-    let written = if line.action { writer.action(name) } else { writer.message() };
+    let written = if line.deleted {
+        text(&line.text).font(ITALIC).color(colors().faint).line_height(LINE).wrapping(WRAP).into()
+    } else if line.action {
+        writer.action(name)
+    } else {
+        writer.message()
+    };
     let mut body = column![].width(Fill).push(line.reply.as_ref().map(|reply| quote(reply, number)));
     if writer.has_text || writer.links.is_empty() {
         body = body.push(written);
@@ -1504,7 +1592,7 @@ fn message<'a>(line: &'a Line, number: i64, name: Option<&'a str>, continued: bo
     });
     // Painted above the row, so it has to stay almost transparent.
     let above = container(time).padding(padding::left(19)).width(Fill).height(Fill).style(|_| container::background(colors().overlay));
-    if !look.can_reply {
+    if !look.can_reply || line.deleted {
         return hover(base, above);
     }
     let answer = button(icon(REPLY, 14.0, colors().body)).padding(3).style(flat(Some(colors().solid), 4.0));
@@ -1566,14 +1654,14 @@ fn preview<'a>(link: &'a str, media: &'a Media, folds: bool, client: &Client) ->
         (Some(State::Ready(Content::Video)), _) => film(link),
         (Some(State::Ready(Content::Picture(picture))), Kind::YouTube(_)) => youtube(link, Some(picture)),
         (_, Kind::YouTube(_)) => youtube(link, None),
-        (Some(State::Ready(Content::Picture(_)) | State::Dropped(_)), _) if is_folded => folded(link),
+        (Some(State::Ready(Content::Picture(_)) | State::Dropped(..)), _) if is_folded => folded(link),
         (Some(State::Ready(Content::Picture(picture))), _) => {
             let shown = zoomable(card(Show(picture), Color::TRANSPARENT), link);
             let fold = button(icon(CHEVRON_DOWN, 14.0, Color::WHITE)).padding(6).style(flat(Some(Color::BLACK.scale_alpha(0.6)), 6.0));
             let fold = tooltip(fold.on_press_with(move || Message::FoldImage(link.into())), tip_box(t("Collapse image", "Zwiń obraz")), tooltip::Position::Left);
             hover(shown, container(fold).align_right(Fill).padding(8))
         }
-        (Some(State::Dropped(size)), _) => waiting(size.width, size.height),
+        (Some(State::Dropped(size, _)), _) => waiting(size.width, size.height),
         (Some(State::Ready(Content::Page(page))), _) => website(link, page, media),
         (Some(State::Ready(Content::Tweet(tweet))), _) => tweet_card(link, tweet, media, client),
         (Some(State::Ready(Content::Nothing)), _) => return None,
@@ -1584,10 +1672,11 @@ fn preview<'a>(link: &'a str, media: &'a Media, folds: bool, client: &Client) ->
     Some(container(when_seen(content, source, state)).padding(padding::top(6)).into())
 }
 
-/// Reports that the content came close to the visible part, also again after it was dropped.
+/// Reports that the content came close to the visible part, also again after it was dropped, and that it went away.
 fn when_seen<'a>(content: impl Into<Element<'a, Message>>, source: String, state: Option<&State>) -> Element<'a, Message> {
-    let key = (source.clone(), matches!(state, None | Some(State::Dropped(_))));
-    sensor(content).on_show(move |_| Message::Preview(source.clone())).anticipate(400).key(key).into()
+    let key = (source.clone(), matches!(state, None | Some(State::Dropped(..))));
+    let hidden = Message::Hidden(source.clone());
+    sensor(content).on_show(move |_| Message::Preview(source.clone())).on_hide(hidden).anticipate(800).key(key).into()
 }
 
 /// A frame around a picture, whose corners are already round.
@@ -1667,7 +1756,7 @@ fn attached<'a>(image: &str, media: &'a Media, height: f32, dress: impl Fn(Eleme
     let picture = match state {
         Some(State::Ready(Content::Picture(picture))) => dress(container(Show(picture)).max_height(height).into()),
         Some(State::Ready(_)) => return None,
-        Some(State::Dropped(size)) => space().width(size.width).height(size.height.min(height)).into(),
+        Some(State::Dropped(size, _)) => space().width(size.width).height(size.height.min(height)).into(),
         _ => space().width(1).height(120).into(),
     };
     Some(when_seen(picture, image.to_string(), state))
@@ -1984,6 +2073,7 @@ fn input_style(focused: bool) -> text_input::Style {
 
 fn scroll<'a>(content: impl Into<Element<'a, Message>>) -> scrollable::Scrollable<'a, Message> {
     scrollable(as_one_area(content))
+        .auto_scroll(true)
         .direction(Direction::Vertical(Scrollbar::new().width(8).scroller_width(6)))
         .style(|_, status| scroll_style(status, None))
         .width(Fill)
@@ -2005,7 +2095,12 @@ fn scroll_style(status: scrollable::Status, rail: Option<Color>) -> scrollable::
         vertical_rail: rail,
         horizontal_rail: rail,
         gap: None,
-        auto_scroll: scrollable::default(&Theme::Dark, status).auto_scroll,
+        auto_scroll: scrollable::AutoScroll {
+            background: colors().menu.into(),
+            border: border::rounded(20).width(1).color(colors().line),
+            shadow: Shadow::default(),
+            icon: colors().title,
+        },
     }
 }
 
@@ -2060,7 +2155,7 @@ mod tests {
             mention: false,
             ignored: false,
             id: None,
-            hash: 0, reply: None,
+            hash: 0, deleted: false, reply: None,
         };
         assert!(continues(&line("23:00:00", Some("Al")), &line("23:04:59", Some("al"))));
         assert!(!continues(&line("23:00:00", Some("al")), &line("23:05:00", Some("al"))));

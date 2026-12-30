@@ -42,11 +42,12 @@ impl App {
             format!("{} {}", t("Message", "Wiadomość do"), buffer.name)
         };
         let suggests = composer.suggestion();
+        let recalls = composer.can_recall();
         let editor = iced::widget::text_editor(&composer.content)
             .id(INPUT_ID)
             .placeholder(hint)
             .on_action(|action| compose(Compose::Action(action)))
-            .key_binding(move |press| key_binding(press, suggests))
+            .key_binding(move |press| key_binding(press, suggests, recalls))
             .padding(12)
             .line_height(LINE)
             .max_height(124)
@@ -166,8 +167,9 @@ fn tool<'a>(image: &'static [u8], size: f32, label: &'a str, active: bool, messa
     tooltip(button, tip_box(label), tooltip::Position::Top).into()
 }
 
-/// The keys of the message field. `suggested` is the emoji Enter would choose.
-fn key_binding(press: KeyPress, suggested: Option<&'static str>) -> Option<Binding<Message>> {
+/// The keys of the message field. `suggested` is the emoji Enter would choose; `recalls` tells whether the arrows up and
+/// down bring back sent messages.
+fn key_binding(press: KeyPress, suggested: Option<&'static str>, recalls: [bool; 2]) -> Option<Binding<Message>> {
     if !matches!(press.status, text_editor::Status::Focused { .. }) {
         return None;
     }
@@ -200,6 +202,8 @@ fn key_binding(press: KeyPress, suggested: Option<&'static str>) -> Option<Bindi
         (Key::Named(Named::Enter), None) if !modifiers.shift() => Some(Binding::Custom(Message::Send)),
         (Key::Named(Named::ArrowDown), Some(_)) => custom(Compose::Suggested(true)),
         (Key::Named(Named::ArrowUp), Some(_)) => custom(Compose::Suggested(false)),
+        (Key::Named(Named::ArrowUp), None) if recalls[0] && modifiers.is_empty() => custom(Compose::Recall(true)),
+        (Key::Named(Named::ArrowDown), None) if recalls[1] && modifiers.is_empty() => custom(Compose::Recall(false)),
         _ => Binding::from_key_press(press),
     }
 }

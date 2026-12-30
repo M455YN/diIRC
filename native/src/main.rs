@@ -7,6 +7,7 @@
 mod alerts;
 mod bookmarks;
 mod changelog;
+mod channels;
 mod chat_text;
 mod commands;
 mod composer;
@@ -28,6 +29,7 @@ mod media;
 mod model;
 mod picture;
 mod popup;
+mod quick;
 mod motion;
 mod repaint;
 mod reactions;
@@ -41,7 +43,7 @@ mod update;
 mod upload;
 mod view;
 
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
@@ -113,6 +115,15 @@ enum Over {
     Card,
 }
 
+/// A message that is deleted once the user confirms it.
+struct Deleting {
+    /// The id of the server.
+    server: String,
+    chat: String,
+    id: String,
+    text: String,
+}
+
 /// The menu of a message.
 #[derive(Clone, Copy)]
 struct MessageMenu {
@@ -180,6 +191,13 @@ fn main() -> iced::Result {
         single::show_other(TITLE);
         return Ok(());
     };
+    let arguments: Vec<String> = std::env::args().skip(1).collect();
+    if let [what, old, new] = &arguments[..] {
+        if what == handover::SAME_SERVER {
+            let result = handover::same_server(&servers::data_root(), old, new);
+            std::process::exit(result.is_err().into());
+        }
+    }
     let result = iced::application(App::new, App::update, App::view)
         .title(TITLE)
         .theme(view::theme)
@@ -218,6 +236,7 @@ struct App {
     removing: bool,
     /// Asks before this channel is left.
     leaving: Option<String>,
+    deleting: Option<Deleting>,
     prompt: Option<Prompt>,
     link: Option<Link>,
     /// Sites whose links open without asking.
@@ -254,6 +273,8 @@ struct App {
     typing: Option<(String, String, Instant)>,
     /// The number of the message shown by clicking a reply to it, and since when.
     found: Option<(i64, Instant)>,
+    /// While the user reads older messages: the number that the next message had when they left the end.
+    away: Option<i64>,
     /// What is under the pointer, when that opens or keeps a card.
     over: Option<Over>,
     /// Grows with every move, so that older timers do nothing.
@@ -272,6 +293,11 @@ struct App {
     /// The open tab of the window with what only Lunas do.
     features: Option<features::Tab>,
     forward: Option<features::Forward>,
+    /// The open window about channels.
+    channel: Option<channels::Window>,
+    channel_menu: Option<channels::ChannelMenu>,
+    /// The window opened with Ctrl+K.
+    quick: Option<quick::Window>,
     /// What Lunas said to each other, and their pictures.
     shared: Shared,
     extensions: Extensions,
@@ -302,6 +328,12 @@ struct Session {
     /// Attempts to reconnect since the last stable connection.
     failures: usize,
     connected_at: Option<Instant>,
+    /// Channels the user is joining, in lowercase, with the password.
+    joins: HashMap<String, Option<String>>,
+    /// Channels that are not joined again after a restart.
+    temporary: Vec<String>,
+    /// Questions about the list of channels that are not answered yet.
+    lists: usize,
     luna: Luna,
     /// The pictures of others by their lowercase nicks, and ours.
     faces: HashMap<String, Picture>,
@@ -347,6 +379,7 @@ struct Viewer {
 struct Prompt {
     channel: bool,
     name: String,
+    temporary: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -398,13 +431,18 @@ enum Message {
     /// Opens the prompt: true for a channel, false for a user.
     Prompt(bool),
     PromptInput(String),
+    PromptTemporary(bool),
     PromptSubmit,
+    Channel(channels::Do),
     Menu,
     Toggle(Panel),
     Fold(usize),
     /// Asks for the people of the open channel again.
     RefreshUsers,
     ShowOlder,
+    /// The end of the chat went out of sight, or is back.
+    Away(bool),
+    ShowNewest,
     /// Shows the message that the one with this number answers.
     ShowAnswered(i64),
     ForgetFound,
@@ -421,13 +459,19 @@ enum Message {
     MessageMenu(i64),
     /// Copies what is selected, or the whole message.
     CopyMessage(i64),
+    /// Asks whether to delete a message.
+    Delete(i64),
+    ConfirmDelete,
     /// Adds a bookmark for a message or removes it.
     Bookmark(i64),
     Bookmarks,
     /// By their place in the list.
     GoToBookmark(usize),
+    /// Shows a message of an open server.
+    GoTo(Bookmark),
     RemoveBookmark(usize),
     Search(search::Do),
+    Quick(quick::Do),
     Act(String, Act),
     /// The server had enough time to answer.
     WhoisLate,
@@ -444,6 +488,8 @@ enum Message {
     Installed(Result<(), String>),
     /// The preview of a link came into view.
     Preview(String),
+    /// It went away again.
+    Hidden(String),
     Previewed(String, Content),
     /// Folds an image in the chat or shows it again.
     FoldImage(String),
@@ -502,6 +548,7 @@ impl App {
             form: None,
             removing: false,
             leaving: None,
+            deleting: None,
             prompt: None,
             link: None,
             trusted: servers::load_trusted(&root.join("luna-native")),
@@ -527,14 +574,18 @@ impl App {
             moves: 0,
             card: None,
             person_menu: None,
+            channel: None,
+            channel_menu: None,
             message_menu: None,
             bookmarks,
             shows_bookmarks: false,
+            away: None,
             search: None,
             changelog: None,
             whois: false,
             features: None,
             forward: None,
+            quick: None,
             shared: Shared::load(&root.join("luna-native")),
             extensions: Extensions::load(&root.join("luna-native")),
             attempts: 0,
@@ -572,18 +623,30 @@ impl App {
             iced::Event::Window(window::Event::FileDropped(path)) => Some(Message::Compose(Compose::Attach(vec![Source::File(path)]))),
             iced::Event::Keyboard(keyboard::Event::KeyPressed { key: Key::Named(Named::Tab), modifiers, .. }) => Some(Message::Tab(modifiers.shift())),
             iced::Event::Keyboard(keyboard::Event::KeyPressed { key: Key::Named(Named::Escape), .. }) => Some(Message::Cancel),
+            iced::Event::Keyboard(keyboard::Event::KeyPressed { key, physical_key, modifiers, .. })
+                if modifiers.command() && !modifiers.alt() && !modifiers.shift() && key.to_latin(physical_key) == Some('k') =>
+            {
+                Some(Message::Quick(quick::Do::Toggle))
+            }
             // The message field handles Ctrl+C too, so handled events count as well.
             event => chat_text::is_copy(&event).then_some(Message::Copy),
         });
         // The search field leaves the arrows alone.
-        let arrows = self.search.is_some().then(|| {
+        let quick = self.quick.is_some().then(|| {
+            iced::event::listen_with(|event, _, _| match event {
+                iced::Event::Keyboard(keyboard::Event::KeyPressed { key: Key::Named(Named::ArrowDown), .. }) => Some(Message::Quick(quick::Do::Move(true))),
+                iced::Event::Keyboard(keyboard::Event::KeyPressed { key: Key::Named(Named::ArrowUp), .. }) => Some(Message::Quick(quick::Do::Move(false))),
+                _ => None,
+            })
+        });
+        let arrows = (self.search.is_some() && self.quick.is_none()).then(|| {
             iced::event::listen_with(|event, _, _| match event {
                 iced::Event::Keyboard(keyboard::Event::KeyPressed { key: Key::Named(Named::ArrowDown), .. }) => Some(Message::Search(search::Do::Move(true))),
                 iced::Event::Keyboard(keyboard::Event::KeyPressed { key: Key::Named(Named::ArrowUp), .. }) => Some(Message::Search(search::Do::Move(false))),
                 _ => None,
             })
         });
-        Subscription::batch(connections.chain(retry).chain(luna).chain([events]).chain(arrows))
+        Subscription::batch(connections.chain(retry).chain(luna).chain([events]).chain(arrows).chain(quick))
     }
 
     fn history(&self, server: &Server) -> History {
@@ -618,6 +681,9 @@ impl App {
             retry: None,
             failures: 0,
             connected_at: None,
+            joins: HashMap::new(),
+            temporary: Vec::new(),
+            lists: 0,
             luna: Luna::default(),
             faces: HashMap::new(),
             own_face: None,
@@ -702,7 +768,7 @@ impl App {
             username: server.username.clone(),
             real_name: server.real_name.clone(),
             startup: server.startup.clone(),
-            channels: server.channels.clone(),
+            channels: session.joined().cloned().collect(),
         });
         session.sender = None;
         session.closed = None;
@@ -716,7 +782,7 @@ impl App {
     fn ask_names(&mut self, index: usize, channel: Option<&str>) {
         let session = &mut self.sessions[index];
         let Some(sender) = &session.sender else { return };
-        let channels = channel.map_or_else(|| session.server.channels.clone(), |channel| vec![channel.to_string()]);
+        let channels = channel.map_or_else(|| session.joined().cloned().collect(), |channel| vec![channel.to_string()]);
         for channel in channels {
             if sender.send(Command::WHO(Some(channel.clone()), None)).is_ok() {
                 session.model.asks_about(&channel);
@@ -809,6 +875,13 @@ impl App {
         }
     }
 
+    /// The number of the message that comes next in the open conversation.
+    fn next_number(&self) -> i64 {
+        let model = &self.sessions[self.active].model;
+        let buffer = &model.buffers[&model.active];
+        buffer.first + buffer.lines.len() as i64
+    }
+
     /// Opens the conversation of a message and scrolls to it, however old it is.
     fn go_to(&mut self, index: usize, mark: &Bookmark) -> Task<Message> {
         let opened = self.update(Message::Open(index, mark.chat.clone()));
@@ -824,6 +897,103 @@ impl App {
         let wait = tokio::time::sleep;
         let forget = Task::perform(async move { wait(FOUND_TIME).await }, |()| Message::ForgetFound);
         opened.chain(Task::batch([show_mark(FOUND_ID, 0.5), forget]))
+    }
+
+    /// Everything that can be opened from the window of Ctrl+K and fits what was written.
+    fn quick_entries(&self) -> Vec<quick::Entry> {
+        use quick::{Entry, Group};
+        let (Some(window), Some(session)) = (&self.quick, self.sessions.get(self.active)) else { return Vec::new() };
+        let open = |group, name: &str| Entry { group, label: name.to_string(), about: String::new(), message: Message::Open(self.active, name.to_string()) };
+        let (mut channels, mut people) = (Vec::new(), BTreeMap::new());
+        for (key, buffer) in session.model.buffers.iter().filter(|(key, _)| *key != SERVER) {
+            if is_channel(key) {
+                channels.push(open(Group::Channels, &buffer.name));
+                people.extend(buffer.members.iter().map(|(key, (_, nick))| (key.clone(), nick)));
+            } else {
+                people.insert(key.clone(), &buffer.name);
+            }
+        }
+        people.remove(&session.model.nick.to_lowercase());
+        let people = people.into_values().map(|nick| open(Group::People, nick)).collect();
+        let servers = self.sessions.iter().enumerate().filter(|_| self.sessions.len() > 1);
+        let servers = servers.map(|(index, session)| Entry { group: Group::Servers, label: session.server.title().to_string(), about: String::new(), message: Message::Select(index) });
+        let action = |label: &str, message| Entry { group: Group::Actions, label: label.to_string(), about: String::new(), message };
+        let mut actions = vec![
+            action(view::t("Settings", "Ustawienia"), Message::Settings),
+            action(view::t("Bookmarks", "Zakładki"), Message::Bookmarks),
+            action(view::t("Server settings", "Ustawienia serwera"), Message::EditServer),
+        ];
+        if session.sender.is_some() {
+            actions.push(action(view::t("Join channel", "Dołącz do kanału"), Message::Prompt(true)));
+            actions.push(action(view::t("Channel list", "Lista kanałów"), Message::Channel(channels::Do::List)));
+        }
+        let mut entries = quick::find([channels, people, servers.collect(), actions], &window.text);
+        let query = search::Query::new(&window.text, chrono::Local::now().date_naive());
+        let messages = window.messages.iter().flatten().flatten().cloned();
+        entries.extend(messages.map(|mark| Entry {
+            group: Group::Messages,
+            label: quick::excerpt(&mark.text, &query),
+            about: format!("{} · {} · {}", mark.nick, mark.chat, mark.time.get(..16).unwrap_or(&mark.time)),
+            message: Message::GoTo(mark),
+        }));
+        entries
+    }
+
+    fn quick(&mut self, action: quick::Do) -> Task<Message> {
+        use quick::Do;
+        let entries = self.quick_entries();
+        let Some(window) = &mut self.quick else {
+            if matches!(action, Do::Toggle) && !self.is_covered() {
+                self.quick = Some(quick::Window::default());
+                return operation::focus(quick::FIELD_ID);
+            }
+            return Task::none();
+        };
+        let picked = match action {
+            Do::Toggle => {
+                self.quick = None;
+                return operation::focus(INPUT_ID);
+            }
+            Do::Input(text) => {
+                let wait = async { tokio::time::sleep(Duration::from_millis(250)).await };
+                let due = text.clone();
+                let later = if quick::is_enough(&text) { Task::perform(wait, move |()| Message::Quick(Do::Due(due.clone()))) } else { Task::none() };
+                *window = quick::Window { text, chosen: 0, messages: None };
+                return Task::batch([operation::snap_to(quick::LIST_ID, scrollable::RelativeOffset::START), later]);
+            }
+            Do::Due(text) if text == window.text => return self.quick_messages(text),
+            Do::Found(text, found) if text == window.text => {
+                window.messages = Some(found);
+                return Task::none();
+            }
+            Do::Due(_) | Do::Found(..) => return Task::none(),
+            Do::Move(down) => {
+                let last = entries.len().saturating_sub(1);
+                window.chosen = if down { (window.chosen + 1).min(last) } else { window.chosen.saturating_sub(1) };
+                let y = Some(quick::offset(&entries, window.chosen));
+                return operation::scroll_to(quick::LIST_ID, scrollable::AbsoluteOffset { x: None, y });
+            }
+            Do::Submit => window.chosen,
+            Do::Pick(index) => index,
+        };
+        let Some(entry) = entries.into_iter().nth(picked) else { return Task::none() };
+        self.quick = None;
+        self.handle(entry.message)
+    }
+
+    /// Looks for the text in all conversations of the open server.
+    fn quick_messages(&self, text: String) -> Task<Message> {
+        let Some(session) = self.sessions.get(self.active) else { return Task::none() };
+        let (history, server) = (self.history(&session.server), session.server.id.clone());
+        let query = search::Query::new(&text, chrono::Local::now().date_naive());
+        if query.is_empty() {
+            return Task::done(Message::Quick(quick::Do::Found(text, Ok(Vec::new()))));
+        }
+        let senders = query.sender.as_ref().map(|name| search::senders(name, &session.model.known_people())).unwrap_or_default();
+        let chats = session.model.buffers.iter().filter(|(key, _)| *key != SERVER).map(|(_, buffer)| buffer.name.clone()).collect();
+        let work = move || quick::find_messages(&history, &server, chats, &query, &senders).map_err(|error| error.to_string());
+        let work = async { tokio::task::spawn_blocking(work).await.unwrap_or_else(|error| Err(error.to_string())) };
+        Task::perform(work, move |found| Message::Quick(quick::Do::Found(text.clone(), found)))
     }
 
     fn search(&mut self, action: search::Do) -> Task<Message> {
@@ -989,12 +1159,18 @@ impl App {
 
     /// Whether a window covers the chat.
     fn is_covered(&self) -> bool {
-        let session = self.sessions.get(self.active);
+        self.has_window() || self.sessions.get(self.active).is_some_and(|session| session.motd_due)
+    }
+
+    /// Whether a window other than the message of the day is open.
+    fn has_window(&self) -> bool {
         self.form.is_some()
             || self.removing
             || self.leaving.is_some()
+            || self.deleting.is_some()
             || self.settings.is_some()
             || self.prompt.is_some()
+            || self.channel.is_some()
             || self.link.is_some()
             || self.scope.is_some()
             || self.viewer.is_some()
@@ -1003,9 +1179,9 @@ impl App {
             || self.changelog.is_some()
             || self.features.is_some()
             || self.forward.is_some()
+            || self.quick.is_some()
             || !self.extensions.dialogs.is_empty()
             || self.offer.is_some()
-            || session.is_some_and(|session| session.motd_due)
     }
 
     fn update(&mut self, message: Message) -> Task<Message> {
@@ -1013,18 +1189,21 @@ impl App {
         let task = self.handle(message);
         self.keep_drafts();
         self.keep_private();
+        if let Some(session) = self.sessions.get(self.active) {
+            self.media.opened(&session.server.id, &session.model.active);
+        }
         self.tell_typing(is_edit);
         Task::batch([task, self.follow_search()])
     }
 
     fn handle(&mut self, message: Message) -> Task<Message> {
-        let automatic = matches!(message, Message::Connection(_) | Message::Retry | Message::Tab(_) | Message::Focus(_) | Message::Width(_) | Message::Preview(_) | Message::Previewed(..) | Message::Update(_) | Message::SystemColors(_) | Message::Edit(settings::Edit::Looked(_)) | Message::Changelog(changelog::Do::Loaded(_) | changelog::Do::Looked(_)) | Message::Search(search::Do::Due(_) | search::Do::Found(..) | search::Do::More) | Message::ForgetFound | Message::Over(..) | Message::Rested(_) | Message::ShowCard(_) | Message::MenuAt(_) | Message::MenuInvites | Message::WhoisLate | Message::Feature(features::Do::Tick) | Message::Extension(extensions::Do::Event(_) | extensions::Do::Responded(..) | extensions::Do::Browsed(..)) | Message::Compose(Compose::Thumbnail(..) | Compose::Sent(..) | Compose::ForgetError));
+        let automatic = matches!(message, Message::Connection(_) | Message::Retry | Message::Tab(_) | Message::Focus(_) | Message::Width(_) | Message::Preview(_) | Message::Hidden(_) | Message::Previewed(..) | Message::Update(_) | Message::SystemColors(_) | Message::Edit(settings::Edit::Looked(_)) | Message::Changelog(changelog::Do::Loaded(_) | changelog::Do::Looked(_)) | Message::Search(search::Do::Due(_) | search::Do::Found(..) | search::Do::More) | Message::Quick(quick::Do::Due(_) | quick::Do::Found(..)) | Message::Channel(channels::Do::Late(..)) | Message::ForgetFound | Message::Over(..) | Message::Rested(_) | Message::ShowCard(_) | Message::MenuAt(_) | Message::MenuInvites | Message::WhoisLate | Message::Feature(features::Do::Tick) | Message::Extension(extensions::Do::Event(_) | extensions::Do::Responded(..) | extensions::Do::Browsed(..)) | Message::Compose(Compose::Thumbnail(..) | Compose::Sent(..) | Compose::ForgetError));
         if !automatic {
             self.over = None;
             self.moves += 1;
             self.card = None;
             // Escape closes only the menu.
-            let was_open = self.person_menu.take().is_some() | self.message_menu.take().is_some();
+            let was_open = self.person_menu.take().is_some() | self.message_menu.take().is_some() | self.channel_menu.take().is_some();
             if was_open && matches!(message, Message::Cancel) {
                 return Task::none();
             }
@@ -1055,6 +1234,8 @@ impl App {
             Message::Save => return self.submit_form(),
             Message::Discard => self.form = None,
             Message::Cancel if self.dismiss_extension() => {}
+            Message::Cancel if self.quick.take().is_some() => return operation::focus(INPUT_ID),
+            Message::Quick(action) => return self.quick(action),
             Message::Cancel => {
                 if !self.is_covered() && self.search.is_some() {
                     let has_popup = self.search_popup().is_some();
@@ -1074,12 +1255,13 @@ impl App {
                     }
                     return Task::none();
                 }
-                let above_motd = self.removing || self.leaving.is_some() || self.settings.is_some() || self.prompt.is_some() || self.link.is_some() || self.scope.is_some() || self.viewer.is_some() || self.whois || self.features.is_some() || self.forward.is_some() || self.shows_bookmarks || self.changelog.is_some();
+                let above_motd = self.removing || self.leaving.is_some() || self.deleting.is_some() || self.settings.is_some() || self.prompt.is_some() || self.channel.is_some() || self.link.is_some() || self.scope.is_some() || self.viewer.is_some() || self.whois || self.features.is_some() || self.forward.is_some() || self.shows_bookmarks || self.changelog.is_some();
                 if !above_motd && self.close_motd() {
                     return Task::none();
                 }
                 self.removing = false;
                 self.leaving = None;
+                self.deleting = None;
                 if let Some(window) = &mut self.settings {
                     // Closes a question above the settings first.
                     if !std::mem::take(&mut window.resetting) && self.link.is_none() {
@@ -1091,6 +1273,7 @@ impl App {
                     self.changelog = None;
                 }
                 self.prompt = None;
+                self.channel = None;
                 self.link = None;
                 self.scope = None;
                 self.viewer = None;
@@ -1186,7 +1369,7 @@ impl App {
                 }
             }
             Message::Prompt(channel) => {
-                self.prompt = Some(Prompt { channel, name: String::new() });
+                self.prompt = Some(Prompt { channel, name: String::new(), temporary: false });
                 return operation::focus(PROMPT_ID);
             }
             Message::PromptInput(value) => {
@@ -1194,6 +1377,12 @@ impl App {
                     prompt.name = value;
                 }
             }
+            Message::PromptTemporary(value) => {
+                if let Some(prompt) = &mut self.prompt {
+                    prompt.temporary = value;
+                }
+            }
+            Message::Channel(action) => return self.channel(action),
             Message::PromptSubmit => return self.submit_prompt(),
             Message::Menu => self.menu = !self.menu,
             Message::Toggle(panel) => {
@@ -1274,6 +1463,9 @@ impl App {
                 if let Some(menu) = &mut self.message_menu {
                     menu.at = Some(at);
                 }
+                if let Some(menu) = &mut self.channel_menu {
+                    menu.at = Some(at);
+                }
             }
             Message::MenuInvites => {
                 if let Some(menu) = &mut self.person_menu {
@@ -1284,6 +1476,25 @@ impl App {
             Message::CloseMenu | Message::WhoisLate => {}
             Message::Act(nick, act) => return self.act(&nick, act),
             Message::MessageMenu(number) => self.message_menu = Some(MessageMenu { number, at: None, full: true }),
+            Message::Delete(number) => {
+                let Session { server, model, .. } = &self.sessions[self.active];
+                let buffer = &model.buffers[&model.active];
+                self.deleting = model.deletable(number).zip(buffer.line(number)).map(|(id, line)| Deleting {
+                    server: server.id.clone(),
+                    chat: buffer.name.clone(),
+                    id: id.into(),
+                    text: line.text.clone(),
+                });
+            }
+            Message::ConfirmDelete => {
+                let Some(Deleting { server, chat, id, .. }) = self.deleting.take() else { return Task::none() };
+                let Some(session) = self.sessions.iter_mut().find(|session| session.server.id == server) else { return Task::none() };
+                // The message changes when the server sends this back, as it may refuse.
+                let command = Command::Raw("REDACT".into(), vec![chat.clone(), id]);
+                if !session.sender.as_ref().is_some_and(|sender| sender.send(command).is_ok()) {
+                    session.model.note(&chat, t("Message not deleted: no connection", "Nie usunięto wiadomości: brak połączenia").into());
+                }
+            }
             Message::CopyMessage(number) => {
                 let model = &self.sessions[self.active].model;
                 let Some(line) = model.buffers[&model.active].line(number) else { return Task::none() };
@@ -1311,12 +1522,20 @@ impl App {
             }
             Message::GoToBookmark(index) => {
                 let Some(mark) = self.bookmarks.get(index).cloned() else { return Task::none() };
+                return self.handle(Message::GoTo(mark));
+            }
+            Message::GoTo(mark) => {
                 let Some(index) = self.sessions.iter().position(|session| session.server.id == mark.server) else { return Task::none() };
                 self.shows_bookmarks = false;
                 return self.go_to(index, &mark);
             }
             Message::ForgetFound => self.found = self.found.filter(|(_, since)| since.elapsed() < FOUND_TIME),
             Message::ShowOlder => self.sessions[self.active].model.show_older(),
+            Message::Away(away) => self.away = away.then(|| self.away.unwrap_or_else(|| self.next_number())),
+            Message::ShowNewest => {
+                self.away = None;
+                return show_newest();
+            }
             Message::Link(url) if url.starts_with(view::SPOILER) => {
                 if !self.revealed.remove(&url) {
                     self.revealed.insert(url);
@@ -1356,14 +1575,17 @@ impl App {
                 }
             }
             Message::Preview(url) => {
-                if self.media.show(&url) {
-                    return window::latest().and_then(window::scale_factor).then(move |scale| {
+                match self.media.show(&url) {
+                    None => {}
+                    Some(media::Source::Kept(packed)) => return Task::perform(media::unpack(packed), move |content| Message::Previewed(url.clone(), content)),
+                    Some(media::Source::Network) => return window::latest().and_then(window::scale_factor).then(move |scale| {
                         let source = url.clone();
                         let load = media::load(url.clone(), media::PREVIEW, scale);
                         Task::perform(load, move |content| Message::Previewed(source.clone(), content))
-                    });
+                    }),
                 }
             }
+            Message::Hidden(url) => self.media.hide(&url),
             Message::Previewed(url, content) => self.media.loaded(url, content),
             Message::FoldImage(url) => {
                 if !self.media.folded.remove(&url) {
@@ -1470,6 +1692,9 @@ impl App {
             Message::Compose(action) => return self.compose(action),
             Message::Send => {
                 self.send();
+                if self.channel.is_some() {
+                    return operation::focus(channels::FIELD_ID);
+                }
                 return self.forget_error();
             }
         }
@@ -1483,6 +1708,9 @@ impl App {
         }) else {
             return Task::none();
         };
+        if matches!(&event, Event::Received(message) if self.list_event(index, &message.command)) {
+            return Task::none();
+        }
         let session = &mut self.sessions[index];
         match event {
             Event::Ready(sender) => {
@@ -1496,16 +1724,15 @@ impl App {
             }
             Event::Received(message) => {
                 let own = message.source_nickname().is_some_and(|nick| nick.eq_ignore_ascii_case(&session.model.nick));
-                let channels = &mut session.server.channels;
-                let before = channels.len();
+                let before = session.server.channels.len();
                 match &message.command {
-                    Command::JOIN(name, ..) if own && !channels.iter().any(|c| c.eq_ignore_ascii_case(name)) => {
-                        channels.push(name.clone());
+                    Command::JOIN(name, ..) if own && !session.joined().any(|c| c.eq_ignore_ascii_case(name)) => {
+                        session.server.channels.push(name.clone());
                     }
-                    Command::PART(name, _) if own => channels.retain(|c| !c.eq_ignore_ascii_case(name)),
+                    Command::PART(name, _) if own => session.forget(name),
                     _ => {}
                 }
-                let changed = channels.len() != before;
+                let changed = session.server.channels.len() != before;
                 let listed = match &message.command {
                     Command::Response(Response::RPL_ENDOFNAMES, args) => args.get(1).cloned(),
                     _ => None,
@@ -1525,13 +1752,17 @@ impl App {
                     let is_asked = std::mem::take(&mut self.sessions[index].motd_asked);
                     self.sessions[index].motd_due = is_asked || self.shows_motd(index);
                 }
+                let followed = self.channel_event(index, &copy);
                 if let Some(alert) = alert {
-                    return self.notify(index, &alert);
+                    return Task::batch([followed, self.notify(index, &alert)]);
                 }
+                return followed;
             }
             Event::Closed(reason) => {
                 session.connection = None;
                 session.sender = None;
+                self.channel_closed(index);
+                let session = &mut self.sessions[index];
                 session.luna.disconnected();
                 session.model.note(SERVER, format!("{}: {reason}", t("Disconnected", "Rozłączono")));
                 session.closed = Some(reason);
@@ -1568,7 +1799,7 @@ impl App {
         let session = &mut self.sessions[self.active];
         session.model.close(name);
         if is_channel(name) {
-            session.server.channels.retain(|channel| !channel.eq_ignore_ascii_case(name));
+            session.forget(name);
             if let Some(sender) = &session.sender {
                 let _ = sender.send_part(name);
             }
@@ -1577,7 +1808,9 @@ impl App {
     }
 
     /// Scrolls a conversation that was just opened.
-    fn show_opened(&self) -> Task<Message> {
+    fn show_opened(&mut self) -> Task<Message> {
+        // The list tells when it is at the end again.
+        self.away = self.away.map(|_| self.next_number());
         if self.client.scroll_to_new { Task::batch([show_newest(), show_mark(NEW_ID, 0.0)]) } else { show_newest() }
     }
 
@@ -1672,9 +1905,11 @@ impl App {
         if prompt.channel {
             let name = if is_channel(name) { name.to_string() } else { format!("#{name}") };
             // The channel opens once the server confirms.
-            match &session.sender {
-                Some(sender) if sender.send_join(&name).is_ok() => {}
-                _ => return Task::none(),
+            if !session.join(&name, None) {
+                return Task::none();
+            }
+            if prompt.temporary && !session.joined().any(|channel| channel.eq_ignore_ascii_case(&name)) {
+                session.temporary.push(name);
             }
         } else {
             session.model.open(name);
@@ -1694,6 +1929,8 @@ impl App {
             if !self.send_text(&text) {
                 return;
             }
+            let sent = self.composer.text();
+            self.composer.keep_sent(sent.trim());
             self.composer.clear_text();
             // The message itself ends the writing.
             self.typing = None;
@@ -1726,8 +1963,12 @@ impl App {
             if !is_custom && self.extensions.run(name, args, chat) {
                 return true;
             }
+            if !is_custom && name == "list" && args.trim().is_empty() && self.sessions.get(self.active).is_some_and(|session| session.sender.is_some()) {
+                let _ = self.channel(channels::Do::List);
+                return true;
+            }
         }
-        let Some(Session { server, model, wanted, motd_asked, sender: Some(sender), .. }) = self.sessions.get_mut(self.active) else { return false };
+        let Some(Session { server, model, wanted, motd_asked, joins, sender: Some(sender), .. }) = self.sessions.get_mut(self.active) else { return false };
         let active = model.buffers[&model.active].name.clone();
         let in_chat = model.active != SERVER;
         let custom = commands::run(draft, &server.commands);
@@ -1819,6 +2060,9 @@ impl App {
             command => match format!("{} {rest}\r\n", command.to_uppercase()).parse::<irc::proto::Message>() {
                 Ok(message) => {
                     model.sent_quietly(&message.command);
+                    if let Command::JOIN(channels, keys, _) = &message.command {
+                        joins.extend(channels::typed(channels, keys.as_deref()));
+                    }
                     sender.send(message)
                 }
                 Err(error) => { model.note(&active, format!("{}: {error}", t("Invalid command", "Nieprawidłowa komenda"))); return false; }
@@ -1902,6 +2146,48 @@ fn show_newest() -> Task<Message> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_quick_window_opens_what_was_chosen() {
+        let root = std::env::temp_dir().join(format!("luna-quick-{}", servers::new_id()));
+        let servers = r##"[{"id":"s","host":"h","port":1,"nick":"me","connect":false,"channels":["#a","#b"],"private":["Ola"]},{"id":"t","host":"other","port":1,"nick":"me","connect":false}]"##;
+        std::fs::create_dir_all(root.join("luna-native")).unwrap();
+        std::fs::write(root.join("luna-native/servers.json"), servers).unwrap();
+        let mut app = App::load(root.clone());
+        let list = [":me!u@h JOIN #a", ":s 353 me = #a :me @Tomek ola"];
+        list.iter().for_each(|line| app.sessions[0].model.receive(format!("{line}\r\n").parse().unwrap()));
+        let quick = |app: &mut App, actions: &[quick::Do]| actions.iter().for_each(|action| drop(app.update(Message::Quick(action.clone()))));
+        use quick::Do;
+
+        quick(&mut app, &[Do::Toggle]);
+        let labels: Vec<_> = app.quick_entries().into_iter().map(|entry| entry.label).collect();
+        assert_eq!(labels[..6], ["#a", "#b", "Ola", "Tomek", "h", "other"], "nobody twice, and not the user");
+        quick(&mut app, &[Do::Move(false), Do::Move(true), Do::Submit]);
+        assert_eq!((app.sessions[0].model.active.as_str(), app.quick.is_some()), ("#b", false));
+        quick(&mut app, &[Do::Toggle, Do::Input("tom".into()), Do::Submit]);
+        assert_eq!(app.sessions[0].model.active, "tomek");
+        quick(&mut app, &[Do::Toggle, Do::Input("nothing".into()), Do::Submit]);
+        assert!(app.quick.is_some(), "nothing to open");
+        let _ = app.update(Message::Cancel);
+        assert!(app.quick.is_none());
+        app.sessions[0].model.sent("#a", "Mój kot śpi");
+        app.sessions[0].model.sent("Ola", "a mój\nkot nie");
+        app.sessions[0].model.sent("#b", "pies");
+        let session = &app.sessions[0];
+        let chats = ["#a", "#b", "Ola"].map(String::from).to_vec();
+        let found = quick::find_messages(&app.history(&session.server), "s", chats, &search::Query::new("KOT", Default::default()), &[]).unwrap();
+        assert_eq!(found.len(), 2);
+        quick(&mut app, &[Do::Toggle, Do::Input("kot".into()), Do::Found("ko".into(), Ok(Vec::new()))]);
+        assert!(app.quick.as_ref().unwrap().messages.is_none(), "an answer for an older text");
+        quick(&mut app, &[Do::Found("kot".into(), Ok(found.into_iter().filter(|mark| mark.chat == "#a").collect())), Do::Submit]);
+        assert_eq!((app.sessions[0].model.active.as_str(), app.found.is_some(), app.quick.is_some()), ("#a", true, false));
+        quick(&mut app, &[Do::Toggle, Do::Input("other".into()), Do::Submit]);
+        assert_eq!(app.active, 1);
+        let _ = app.update(Message::Bookmarks);
+        quick(&mut app, &[Do::Toggle]);
+        assert!(app.quick.is_none(), "not above another window");
+        std::fs::remove_dir_all(root).unwrap();
+    }
 
     #[test]
     fn every_conversation_keeps_its_own_unfinished_message() {

@@ -21,8 +21,8 @@ pub(super) fn entry<'a>(image: &'static [u8], color: Color, label: String, messa
 }
 
 /// A frame for entries, placed in the window.
-fn framed<'a>(entries: Element<'a, Message>, left: f32, top: f32) -> Element<'a, Message> {
-    let frame = container(entries).padding(FRAME).width(WIDTH);
+pub(super) fn framed<'a>(entries: Element<'a, Message>, width: f32, left: f32, top: f32) -> Element<'a, Message> {
+    let frame = container(entries).padding(FRAME).width(width);
     let frame = frame.style(|_| container::background(colors().menu).border(border::rounded(8).width(1).color(colors().line)));
     container(motion::unfold(opaque(frame), false)).padding(padding::left(left).top(top)).into()
 }
@@ -85,7 +85,7 @@ impl Menu {
 
         let left = at.x.min(window.width - WIDTH - MARGIN).max(MARGIN);
         let top = at.y.min(window.height - height - MARGIN).max(MARGIN);
-        let menu = framed(column(entries).into(), left, top);
+        let menu = framed(column(entries).into(), WIDTH, left, top);
         let Some(index) = invite_at.filter(|_| self.invites) else { return stack![menu].into() };
 
         let channels: Vec<_> = model.invite_channels().map(|name| entry(HASH, grey, name.into(), act(Act::Invite(name.into())))).collect();
@@ -98,7 +98,7 @@ impl Menu {
         let beside = left + WIDTH - 2.0;
         let left = if beside + WIDTH + MARGIN > window.width { (left - WIDTH + 2.0).max(MARGIN) } else { beside };
         let top = (top + index as f32 * ENTRY).min(window.height - height - MARGIN).max(MARGIN);
-        stack![menu, framed(channels, left, top)].into()
+        stack![menu, framed(channels, WIDTH, left, top)].into()
     }
 }
 

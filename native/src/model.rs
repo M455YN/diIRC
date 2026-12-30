@@ -1,6 +1,6 @@
 //! Chat state, independent of the UI: IRC messages go in, buffers come out.
 
-use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::time::{Duration, Instant};
 
@@ -61,6 +61,7 @@ pub struct Line {
     pub reply: Option<Reply>,
     /// By which reactions find it.
     pub hash: u32,
+    pub deleted: bool,
 }
 
 impl Line {
@@ -76,6 +77,7 @@ impl Line {
         let text = strip_irc_codes(action.unwrap_or(raw)).replace(NEWLINE, "\n");
         Self {
             hash: reactions::hash(raw),
+            deleted: false,
             action: action.is_some(),
             mention: false,
             ignored: false,
@@ -104,6 +106,8 @@ pub struct Buffer {
     pub refreshed: Option<Instant>,
     /// None until the server tells.
     pub invite_only: Option<bool>,
+    /// The letters of its modes, as far as the server told.
+    pub modes: BTreeSet<char>,
     pub unread: usize,
     pub mentioned: bool,
     /// How many of the last lines arrived since the conversation was left, for the "new messages" divider.
@@ -242,6 +246,8 @@ pub struct Model {
     pub znc_times: bool,
     /// Whether the server passes on signs that someone is writing.
     pub has_tags: bool,
+    /// Whether messages can be deleted (`draft/message-redaction`).
+    pub can_redact: bool,
     /// Whether the server sends our own messages back, which tells their ids.
     has_echo: bool,
     pending: Vec<Pending>,
@@ -280,6 +286,7 @@ impl Model {
             alert: None,
             znc_times: false,
             has_tags: false,
+            can_redact: false,
             has_echo: false,
             pending: Vec::new(),
             words: Vec::new(),
@@ -330,6 +337,7 @@ impl Model {
         self.checked.clear();
         self.buffers.values_mut().for_each(|buffer| buffer.invite_only = None);
         self.has_tags = false;
+        self.can_redact = false;
         self.has_echo = false;
         self.pending.clear();
     }
@@ -458,6 +466,11 @@ impl Model {
         channels.into_iter().filter(new).collect()
     }
 
+    /// Notes that the modes of a channel are asked for by the app itself.
+    pub fn asks_modes(&mut self, channel: &str) {
+        self.asked.insert(modes_of(channel));
+    }
+
     fn led_channels(&self, invite_only: Option<bool>) -> impl Iterator<Item = &str> {
         let ours = self.buffers.iter().filter(move |(key, buffer)| buffer.invite_only == invite_only && self.has_status(key, &self.nick, &['~', '&', '@', '%']));
         ours.map(|(_, buffer)| buffer.name.as_str())
@@ -497,6 +510,7 @@ impl Model {
                     listing: None,
                     refreshed: None,
                     invite_only: None,
+                    modes: BTreeSet::new(),
                     unread: 0,
                     mentioned: false,
                     fresh: 0,
@@ -690,6 +704,26 @@ impl Model {
         true
     }
 
+    /// Someone deleted a message: a note takes its place, and the history forgets it.
+    fn redact(&mut self, target: &str, id: &str) {
+        if let Err(error) = self.history.erase(target, id) {
+            self.history_error = Some(format!("{}: {error}", t("History not saved", "Nie zapisano historii")));
+        }
+        let lines = self.buffers.get_mut(&target.to_lowercase()).into_iter().flat_map(|buffer| &mut buffer.lines);
+        for line in lines.filter(|line| line.id.as_deref() == Some(id)) {
+            line.text = t("This message was deleted.", "Ta wiadomość została usunięta.").into();
+            (line.deleted, line.action, line.mention, line.reply) = (true, false, false, None);
+            line.hash = reactions::hash("");
+        }
+    }
+
+    /// The id of our message with this number in the open conversation, when the server can delete it.
+    pub fn deletable(&self, number: i64) -> Option<&str> {
+        let line = self.buffers[&self.active].line(number)?;
+        let is_ours = line.nick.as_ref().is_some_and(|nick| nick.eq_ignore_ascii_case(&self.nick));
+        line.id.as_deref().filter(|_| is_ours && self.can_redact && !line.deleted)
+    }
+
     /// The message with this number in the open conversation, to be answered.
     pub fn answer(&self, number: i64) -> Option<Reply> {
         let buffer = &self.buffers[&self.active];
@@ -726,7 +760,7 @@ impl Model {
         if Local::now() - time > TimeDelta::seconds(10) {
             let new = Line::new(entry.clone());
             let is_same = |line: &Line| (&line.time, &line.nick, &line.text, line.action) == (&new.time, &new.nick, &new.text, new.action);
-            if self.buffer(target).lines.iter().any(is_same) {
+            if self.buffer(target).lines.iter().any(|line| is_same(line) || (line.id.is_some() && line.id == new.id)) {
                 return;
             }
         }
@@ -843,7 +877,9 @@ impl Model {
                     let buffer = self.buffer(&channel);
                     buffer.members.clear();
                     buffer.listing = None;
-                    self.buffer(&channel).invite_only = None;
+                    let buffer = self.buffer(&channel);
+                    buffer.invite_only = None;
+                    buffer.modes.clear();
                 }
                 self.buffer(&channel).members.insert(from.to_lowercase(), (String::new(), from.clone()));
                 self.push(&channel, time, None, format!("{from} has joined"));
@@ -912,6 +948,13 @@ impl Model {
                         _ => {}
                     }
                     self.apply_mode(&channel, mode);
+                    let modes = &mut self.buffer(&channel).modes;
+                    match mode {
+                        // With a nick or a mask it is not a mode of the channel itself.
+                        Mode::Plus(kind, value) if value.is_none() || matches!(kind, ChannelMode::Key | ChannelMode::Limit) => modes.extend(letter(mode)),
+                        Mode::Minus(..) => modes.retain(|flag| Some(*flag) != letter(mode)),
+                        _ => {}
+                    }
                 }
                 let modes: Vec<String> = modes.iter().map(ToString::to_string).collect();
                 self.push(&channel, time, None, format!("{from} set mode: {channel} {}", modes.join(" ")));
@@ -922,7 +965,18 @@ impl Model {
                 }
                 self.push(SERVER, time, None, args.last().cloned().unwrap_or_default());
             }
-            Command::Response(Response::RPL_NAMREPLY, args) => self.names(&args),
+            Command::Response(Response::RPL_NAMREPLY, args) => {
+                // `@` stands for a secret channel and `*` for a private one.
+                if let [_, sign, channel, _] = args.as_slice() {
+                    let flag = match sign.as_str() {
+                        "@" => Some('s'),
+                        "*" => Some('p'),
+                        _ => None,
+                    };
+                    self.buffer(channel).modes.extend(flag);
+                }
+                self.names(&args);
+            }
             Command::Response(Response::RPL_TOPIC, args) => {
                 if let [_, channel, topic] = args.as_slice() {
                     self.buffer(channel).topic = strip_irc_codes(topic);
@@ -951,6 +1005,7 @@ impl Model {
             Command::Response(Response::RPL_CHANNELMODEIS, args) if args.len() > 2 => {
                 if let Some(buffer) = self.buffers.get_mut(&args[1].to_lowercase()) {
                     buffer.invite_only = Some(args[2].contains('i'));
+                    buffer.modes = args[2].chars().filter(|letter| letter.is_alphanumeric()).collect();
                 }
                 if !self.asked.remove(&modes_of(&args[1])) {
                     self.push(SERVER, time, None, args[1..].join(" "));
@@ -983,6 +1038,16 @@ impl Model {
                     whois.take(code, &args);
                 }
             }
+            Command::Raw(name, args) if name == "REDACT" && args.len() > 1 => {
+                // Sent back to the one who deletes, too. An operator may delete the messages of others.
+                let place = if is_channel(&args[0]) || is_me { &args[0] } else { &from };
+                self.redact(place, &args[1]);
+            }
+            Command::Raw(name, args) if name == "FAIL" && args.first().is_some_and(|name| name == "REDACT") => {
+                let place = args.iter().skip(2).find(|place| self.buffers.contains_key(&place.to_lowercase()));
+                let place = place.cloned().unwrap_or_else(|| self.active.clone());
+                self.note(&place, format!("{}: {}", t("Message not deleted", "Nie usunięto wiadomości"), args.last().map_or("", String::as_str)));
+            }
             Command::Raw(name, args) if name == "TAGMSG" => {
                 let typing = message.tags.iter().flatten().find(|tag| tag.0 == "+typing");
                 let place = args.first().map(|target| if is_channel(target) { target } else { &from });
@@ -994,6 +1059,7 @@ impl Model {
             }
             Command::CAP(_, CapSubCommand::ACK, first, second) => {
                 for names in [first, second].iter().flatten() {
+                    self.can_redact |= names.split(' ').any(|name| name == "draft/message-redaction");
                     self.has_tags |= names.split(' ').any(|name| name == "message-tags");
                     self.has_echo |= names.split(' ').any(|name| name == "echo-message");
                 }
@@ -1060,6 +1126,11 @@ impl Model {
 }
 
 /// Tells a question about the modes of a channel from one about its people.
+/// The `i` of `+i`.
+pub fn letter(mode: &Mode<ChannelMode>) -> Option<char> {
+    mode.to_string().chars().nth(1)
+}
+
 fn modes_of(channel: &str) -> String {
     format!("MODE {}", channel.to_lowercase())
 }
@@ -1425,6 +1496,44 @@ mod tests {
         assert_eq!(order(true, false, false), ["ala", "bob", "cyd"]);
         assert_eq!(order(true, true, false), ["cyd", "bob", "ala"]);
         assert_eq!(order(true, true, true), ["bob", "cyd", "ala"]);
+    }
+
+    #[test]
+    fn deleted_messages_leave_a_note_and_no_trace_in_the_history() {
+        let dir = Dir::new();
+        let mut model = model(&dir, &JOINED);
+        let hear = |model: &mut Model, line: &str| model.receive(format!("{line}\r\n").parse().unwrap());
+        hear(&mut model, ":srv CAP * ACK :message-tags echo-message");
+        model.open("#chan");
+        model.sent("#chan", "zażółć sekret");
+        hear(&mut model, "@msgid=a1 :me!u@h PRIVMSG #chan :zażółć sekret");
+        hear(&mut model, "@msgid=b2 :alice!a@h PRIVMSG #chan :zostaje");
+        hear(&mut model, "@msgid=c3 :alice!a@h PRIVMSG me :prywatnie");
+        let number = |model: &Model, id: &str| model.buffers["#chan"].first + model.buffers["#chan"].lines.iter().position(|line| line.id.as_deref() == Some(id)).unwrap() as i64;
+        assert_eq!(model.deletable(number(&model, "a1")), None, "the server cannot do it");
+        hear(&mut model, ":srv CAP * ACK :draft/message-redaction");
+        assert_eq!((model.deletable(number(&model, "a1")), model.deletable(number(&model, "b2"))), (Some("a1"), None));
+        hear(&mut model, ":srv FAIL REDACT REDACT_FORBIDDEN #chan a1 :Too old");
+        assert!(model.buffers["#chan"].lines.back().unwrap().text.ends_with(": Too old"));
+
+        let before = model.history.load("#chan", 100).unwrap().len();
+        hear(&mut model, ":me!u@h REDACT #chan a1");
+        hear(&mut model, ":alice!a@h REDACT me c3 :pomyłka");
+        hear(&mut model, ":alice!a@h REDACT #chan unknown");
+        let line = model.buffers["#chan"].line(number(&model, "a1")).unwrap();
+        assert!(line.deleted && !line.text.contains("sekret"));
+        assert_eq!(model.deletable(number(&model, "a1")), None);
+        assert!(model.buffers["alice"].lines.back().unwrap().deleted);
+        let kept = model.history.load("#chan", 100).unwrap();
+        assert_eq!(kept.len(), before - 1);
+        assert!(kept.iter().any(|entry| entry.text == "zostaje") && !kept.iter().any(|entry| entry.text.contains("sekret")));
+        assert!(model.history.load("alice", 100).unwrap().is_empty());
+        // The file goes on as before, and a bouncer does not bring the message back.
+        hear(&mut model, "@msgid=d4 :alice!a@h PRIVMSG #chan :dalej");
+        hear(&mut model, "@msgid=a1;time=2026-01-02T10:00:00.000Z :me!u@h PRIVMSG #chan :zażółć sekret");
+        let kept = model.history.load("#chan", 100).unwrap();
+        assert_eq!((kept.len(), kept.last().unwrap().text.as_str()), (before, "dalej"));
+        assert!(model.history_error.is_none());
     }
 
     #[test]

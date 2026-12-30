@@ -10,17 +10,23 @@
 use iced::advanced::widget::operation::{Outcome, Scrollable};
 use iced::advanced::widget::{tree, Id, Operation, Tree};
 use iced::advanced::{layout, mouse, overlay, renderer, Clipboard, Layout, Renderer as _, Shell, Widget};
-use iced::{Element, Event, Length, Rectangle, Renderer, Size, Theme, Vector};
+use iced::{window, Element, Event, Length, Rectangle, Renderer, Size, Theme, Vector};
 
 /// Wraps the content of a `scrollable`.
 pub fn as_one_area<'a, Message: 'a>(content: impl Into<Element<'a, Message>>) -> Element<'a, Message> {
-    as_log(content, 0)
+    Element::new(OneArea { content: content.into(), first: 0, on_away: None })
 }
 
 /// The same for a column with one heading and rows below it, where `first` is the number of the first
-/// row. The rows below keep their state when it grows.
-pub fn as_log<'a, Message: 'a>(content: impl Into<Element<'a, Message>>, first: i64) -> Element<'a, Message> {
-    Element::new(OneArea { content: content.into(), first })
+/// row. The rows below keep their state when it grows. `on_away` tells when the end goes out of sight and
+/// when it is back; a message for every step would build the whole view again each time.
+pub fn as_log<'a, Message: 'a>(content: impl Into<Element<'a, Message>>, first: i64, on_away: fn(bool) -> Message) -> Element<'a, Message> {
+    Element::new(OneArea { content: content.into(), first, on_away: Some(on_away) })
+}
+
+/// Whether the end counts as out of sight. The two distances keep it from flickering; they are those of Tauri.
+fn is_away(was: bool, distance: f32) -> bool {
+    distance > if was { 10.0 } else { 60.0 }
 }
 
 /// Finds how far a list that starts at its end has to be scrolled until `mark` is at its place.
@@ -110,10 +116,15 @@ fn layer_bounds(visible: &Rectangle) -> Rectangle {
 struct OneArea<'a, Message> {
     content: Element<'a, Message>,
     first: i64,
+    on_away: Option<fn(bool) -> Message>,
 }
 
-/// The number of the first row when the list was last shown.
-struct First(i64);
+struct State {
+    /// The number of the first row when the list was last shown.
+    first: i64,
+    /// What was told last.
+    away: Option<bool>,
+}
 
 impl<Message> Widget<Message, Theme, Renderer> for OneArea<'_, Message> {
     fn draw(
@@ -132,11 +143,11 @@ impl<Message> Widget<Message, Theme, Renderer> for OneArea<'_, Message> {
     }
 
     fn tag(&self) -> tree::Tag {
-        tree::Tag::of::<First>()
+        tree::Tag::of::<State>()
     }
 
     fn state(&self) -> tree::State {
-        tree::State::new(First(self.first))
+        tree::State::new(State { first: self.first, away: None })
     }
 
     fn children(&self) -> Vec<Tree> {
@@ -144,7 +155,7 @@ impl<Message> Widget<Message, Theme, Renderer> for OneArea<'_, Message> {
     }
 
     fn diff(&self, tree: &mut Tree) {
-        let first = std::mem::replace(&mut tree.state.downcast_mut::<First>().0, self.first);
+        let first = std::mem::replace(&mut tree.state.downcast_mut::<State>().first, self.first);
         let rows = &mut tree.children[0].children;
         let gone = usize::try_from(self.first - first).unwrap_or(0).min(rows.len().saturating_sub(1));
         if gone > 0 {
@@ -181,6 +192,15 @@ impl<Message> Widget<Message, Theme, Renderer> for OneArea<'_, Message> {
         shell: &mut Shell<'_, Message>,
         viewport: &Rectangle,
     ) {
+        if let (Some(on_away), Event::Window(window::Event::RedrawRequested(_))) = (self.on_away, event) {
+            let state = tree.state.downcast_mut::<State>();
+            let bounds = layout.bounds();
+            let distance = bounds.y + bounds.height - viewport.y - viewport.height;
+            let away = is_away(state.away.unwrap_or(false), distance);
+            if state.away.replace(away) != Some(away) {
+                shell.publish(on_away(away));
+            }
+        }
         self.content.as_widget_mut().update(&mut tree.children[0], event, layout, cursor, renderer, clipboard, shell, viewport);
     }
 
@@ -210,6 +230,12 @@ impl<Message> Widget<Message, Theme, Renderer> for OneArea<'_, Message> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_end_is_away_only_after_a_real_scroll() {
+        assert!(!is_away(false, 0.0) && !is_away(false, 60.0) && is_away(false, 61.0));
+        assert!(is_away(true, 11.0) && !is_away(true, 10.0));
+    }
 
     #[test]
     fn every_scroll_step_changes_the_layer_by_less_than_half_a_pixel() {

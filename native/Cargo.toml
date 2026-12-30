@@ -50,6 +50,11 @@ tauri-winrt-notification = "0.7"
 # What the build of the Tauri client uses underneath; for build.rs.
 tauri-winres = "0.3"
 
+# Version 0.14.1 with faster painting of texts, 4 times as fast to scroll; the changes are marked "Luna:".
+# Drop it when a newer Iced is as fast; it has to be the version that `iced` asks for.
+[patch.crates-io]
+iced_tiny_skia = { path = "vendor/iced_tiny_skia" }
+
 [profile.release]
 lto = "thin"
 codegen-units = 1

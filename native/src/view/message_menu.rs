@@ -49,6 +49,9 @@ impl MessageMenu {
                 entries.push(entry(FORWARD, grey, t("Forward to channel", "Przekaż na kanał").into(), Some(Message::Feature(crate::features::Do::Forward(number)))));
             }
             entries.push(entry(COPY, grey, t("Copy text", "Kopiuj tekst").into(), Some(Message::CopyMessage(number))));
+            if session.sender.is_some() && model.deletable(number).is_some() {
+                entries.push(entry(TRASH, ROSE, t("Delete message", "Usuń wiadomość").into(), Some(Message::Delete(number))));
+            }
             height += (entries.len() - others) as f32 * ENTRY;
         }
         let menu = container(column(entries)).padding(FRAME).width(WIDTH);

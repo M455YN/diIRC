@@ -5549,6 +5549,7 @@ pub fn run() {
             create_app_backup,
             handover::handover_read,
             handover::handover_done,
+            handover::handover_same_server,
             handover::switch_to_native
         ])
         .setup(|app| {
