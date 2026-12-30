@@ -33,6 +33,8 @@ pub struct Window {
     pub outcome: Option<(bool, String)>,
     /// Asks before everything is forgotten.
     pub resetting: bool,
+    /// Why the Tauri client did not start.
+    pub switch_error: Option<String>,
     pub looking: Looking,
 }
 
@@ -77,6 +79,8 @@ pub enum Edit {
     /// Asks before everything is forgotten, or stops asking.
     Reset(bool),
     ConfirmReset,
+    /// Changes to the Tauri client.
+    GoBack,
     LookForUpdate,
     Looked(Result<Option<Release>, String>),
 }
@@ -91,6 +95,7 @@ impl Window {
             transfer: Transfer { settings: true, servers: true, passwords: false, skipped: HashSet::new(), unfolded: HashSet::new() },
             outcome: None,
             resetting: false,
+            switch_error: None,
             looking: Looking::No,
         }
     }
@@ -170,6 +175,17 @@ impl App {
                 let content = self.export();
                 return Task::perform(save(content, passwords), |result| Message::Edit(Edit::Exported(result)));
             }
+            Edit::GoBack => match self.go_back() {
+                Ok(program) => {
+                    let _ = update::RESTART.set(program);
+                    return iced::exit();
+                }
+                Err(error) => {
+                    if let Some(window) = &mut self.settings {
+                        window.switch_error = Some(error);
+                    }
+                }
+            },
             Edit::Exported(Ok(false)) | Edit::Opened(Ok(None)) => {}
             Edit::Exported(Ok(true)) => window.outcome = Some((true, t("Export saved.", "Eksport zapisany.").into())),
             Edit::Exported(Err(error)) | Edit::Opened(Err(error)) => window.outcome = Some((false, error)),
@@ -231,11 +247,7 @@ impl App {
             let known: Vec<&Server> = self.sessions.iter().map(|session| &session.server).collect();
             let (new, known) = file.servers(&known);
             (added, skipped) = (new.len(), known);
-            for (mut server, rules) in new {
-                // The history of the Tauri client, when the file comes from this computer.
-                if self.luna_logs.join(&server.id).is_dir() {
-                    server.luna_logs = Some(server.id.clone());
-                }
+            for (server, rules) in new {
                 if rules != Rules::default() {
                     self.set_rules(&Scope::Server(server.id.clone()), rules);
                     problems.extend(self.error.take());
@@ -365,7 +377,7 @@ mod tests {
         assert!(again.client.compact && again.client.words.is_empty());
         let server = &again.sessions[0].server;
         assert_eq!((again.sessions.len(), server.channels.as_slice(), server.password.as_str()), (1, ["#b".to_string()].as_slice(), ""));
-        assert_eq!(server.luna_logs.as_deref(), Some("s1"), "with the old history from this computer");
+        assert_eq!(server.luna_logs, None, "with the old history from this computer, which has the same id");
 
         std::fs::create_dir_all(there.join("luna-native/logs/s1")).unwrap();
         edit(&mut other, Edit::ConfirmReset);

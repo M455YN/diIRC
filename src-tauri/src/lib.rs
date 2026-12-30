@@ -14,6 +14,7 @@ use tokio::sync::Mutex;
 
 mod ad_filter;
 mod extensions;
+mod handover;
 mod ignore;
 mod raw_log;
 use ignore::ignore_matches;
@@ -2152,6 +2153,9 @@ async fn connect_irc(
     log_state: State<'_, LogState>,
     params: IrcConnectParams,
 ) -> Result<(), String> {
+    if handover::LEAVING.load(std::sync::atomic::Ordering::Relaxed) {
+        return Err("The app is closing".into());
+    }
     let server_id = params.server_id.clone();
 
     {
@@ -5438,6 +5442,12 @@ async fn create_app_backup(app: tauri::AppHandle) -> Result<String, String> {
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    let context = tauri::generate_context!();
+    #[cfg(desktop)]
+    if handover::start_native(&context.config().identifier, &context.package_info().version) {
+        return;
+    }
+
     // The dependency graph enables both rustls providers (aws-lc-rs via irc's tokio-rustls,
     // ring via reqwest), so rustls refuses to guess and panics on the first TLS handshake.
     // Pick one explicitly before any connection is made. Ignoring the result is correct:
@@ -5536,9 +5546,13 @@ pub fn run() {
             request_motd,
             send_away,
             check_app_update,
-            create_app_backup
+            create_app_backup,
+            handover::handover_read,
+            handover::handover_done,
+            handover::switch_to_native
         ])
         .setup(|app| {
+            handover::remember_program(app.handle());
             if let Some(window) = app.get_webview_window("main") {
                 #[cfg(desktop)]
                 if let Some(icon) = app.default_window_icon() {
@@ -5607,7 +5621,7 @@ pub fn run() {
             }
             Ok(())
         })
-        .run(tauri::generate_context!())
+        .run(context)
         .expect("error while running tauri application");
 }
 

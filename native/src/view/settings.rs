@@ -48,12 +48,13 @@ const UPLOADS: Both = Both("File sharing provider", "Dostawca wysyłania plików
 const HEADERS: Both = Both("Image read authorization (URL headers)", "Autoryzacja odczytu obrazów (nagłówki URL)");
 const LANGUAGE: Both = Both("Language", "Język");
 const UPDATES: Both = Both("Software updates", "Aktualizacje oprogramowania");
+const PREVIOUS: Both = Both("Previous version", "Poprzednia wersja");
 const TRANSFER: Both = Both("Import and export", "Import i eksport");
 const RESET_ALL: Both = Both("Restore factory settings", "Przywróć ustawienia fabryczne");
 const ABOUT: Both = Both("About", "O programie");
 
 /// What the search field finds, and where it is.
-const SEARCH: [(Both, Tab); 39] = [
+const SEARCH: [(Both, Tab); 40] = [
     (COLORS, Tab::Look),
     (LAYOUTS, Tab::Look),
     (EMOJI, Tab::Look),
@@ -90,6 +91,7 @@ const SEARCH: [(Both, Tab); 39] = [
     (LANGUAGE, Tab::App),
     (UPDATES, Tab::App),
     (Both("Check for updates", "Sprawdź aktualizacje"), Tab::App),
+    (PREVIOUS, Tab::App),
     (TRANSFER, Tab::App),
     (RESET_ALL, Tab::App),
     (ABOUT, Tab::App),
@@ -346,6 +348,18 @@ impl Window {
             ),
             group(Both("Updates", "Aktualizacje")),
             setting(column![title, column(modes).spacing(8), look].spacing(12)),
+            group(PREVIOUS),
+            setting(
+                column![
+                    small(t(
+                        "Closes this version and starts the previous one. Your messages, private conversations, reactions, bookmarks, servers and settings go with you.",
+                        "Zamyka tę wersję i uruchamia poprzednią. Wiadomości, rozmowy prywatne, reakcje, zakładki, serwery i ustawienia przechodzą razem z Tobą.",
+                    )),
+                    secondary(t("Go back to the previous version", "Wróć do poprzedniej wersji")).on_press(edit(Edit::GoBack)),
+                ]
+                .push(self.switch_error.as_ref().map(|error| text(error).size(12).color(ROSE).wrapping(WRAP)))
+                .spacing(12),
+            ),
             group(TRANSFER),
             self.transfer(app),
             group(ABOUT),

@@ -60,7 +60,7 @@ struct Verdict {
 #[serde(default)]
 pub struct Memory {
     /// Our pictures by the id of the server, as `data:` addresses.
-    own: HashMap<String, String>,
+    pub own: HashMap<String, String>,
     others: HashMap<String, String>,
     verdicts: HashMap<String, Verdict>,
 }

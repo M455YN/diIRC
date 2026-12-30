@@ -13,8 +13,10 @@ npm run tauri dev
 
 ### Local Build (Installers):
 ```bash
-npm run tauri build
+npm run tauri build -- --config src-tauri/tauri.native.conf.json
 ```
+The extra configuration also builds the native client (`native/`) and puts it into the installers. Without it the installers hold only the Tauri client.
+
 The compiled installers (e.g., Linux `.AppImage`/`.deb`/`.rpm` or Windows `.exe`/`.msi`) will be located in:
 `src-tauri/target/release/bundle/`
 

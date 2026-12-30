@@ -1,0 +1,9 @@
+{
+  "$schema": "../node_modules/@tauri-apps/cli/config.schema.json",
+  "build": {
+    "beforeBuildCommand": "npm run build && node scripts/bundle-native.mjs"
+  },
+  "bundle": {
+    "externalBin": ["binaries/luna-native"]
+  }
+}

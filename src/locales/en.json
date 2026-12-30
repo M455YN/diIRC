@@ -36,7 +36,8 @@
       "language": "Language",
       "updates": "Updates",
       "about": "About",
-      "transfer": "Import and export"
+      "transfer": "Import and export",
+      "native": "Native version"
     },
     "language": {
       "label": "Language",
@@ -351,6 +352,13 @@
       "version": "Version {{version}}",
       "authors": "Authors",
       "repo": "Source code on GitHub"
+    },
+    "native": {
+      "description": "A lighter Luna without a browser inside. This version closes, and your messages, private conversations, reactions, bookmarks, servers and settings go with you. Your Luna shortcut then opens the native version. You can come back here at any time from the settings of the native version.",
+      "run": "Start the native version",
+      "starting": "Starting…",
+      "notFound": "The native version was not found. Start it once yourself (it must be up to date), and this button will know where it is.",
+      "failed": "The native version did not start: {{error}}"
     },
     "transfer": {
       "description": "Save your settings and servers to a file, or restore them from one. Existing servers are never overwritten; duplicates are skipped.",

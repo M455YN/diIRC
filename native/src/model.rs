@@ -69,7 +69,7 @@ impl Line {
         self.nick.is_none() && self.text == GAP
     }
 
-    fn new(entry: Entry) -> Self {
+    pub fn new(entry: Entry) -> Self {
         // Older logs have the quote in the text.
         let (raw, quoted) = if entry.reply.is_none() { reply::unquote(&entry.text) } else { (entry.text.as_str(), None) };
         let action = raw.strip_prefix("\u{1}ACTION ").map(|text| text.trim_end_matches('\u{1}'));
@@ -387,6 +387,14 @@ impl Model {
         list
     }
 
+    /// The nicks and real names of everyone in the open channels and private conversations, sorted.
+    pub fn known_people(&self) -> Vec<(String, String)> {
+        let partners = self.buffers.iter().filter(|(key, _)| *key != SERVER && !is_channel(key)).map(|(_, buffer)| &buffer.name);
+        let nicks = self.buffers.values().flat_map(|buffer| buffer.members.values().map(|(_, nick)| nick)).chain(partners).chain([&self.nick]);
+        let people: BTreeMap<String, &String> = nicks.map(|nick| (nick.to_lowercase(), nick)).collect();
+        people.into_iter().map(|(key, nick)| (nick.clone(), self.people.get(&key).map(|(_, real)| real.clone()).unwrap_or_default())).collect()
+    }
+
     /// Nicks that start with what was typed: those of the open channel, or the other one in a private conversation.
     pub fn nicks_like(&self, start: &str) -> Vec<String> {
         let Some(buffer) = self.buffers.get(&self.active).filter(|_| self.active != SERVER) else { return Vec::new() };
@@ -675,8 +683,8 @@ impl Model {
             let line = usize::try_from(number - buffer.first).ok().and_then(|index| buffer.lines.get_mut(index));
             if let Some(Line { time, nick: Some(nick), id: known @ None, .. }) = line {
                 *known = Some(id.clone());
-                let entry = Entry { time: time.clone(), sender: nick.clone(), id: known.clone(), ..Entry::default() };
-                self.save(target, &entry);
+                let saved = self.history.confirm(target, time, nick, id);
+                self.history_error = saved.err().map(|error| format!("{}: {error}", t("History not saved", "Nie zapisano historii"))).or(self.history_error.take());
             }
         }
         true
@@ -706,7 +714,8 @@ impl Model {
     }
 
     fn save(&mut self, target: &str, entry: &Entry) {
-        if let Err(error) = self.history.append(target, entry) {
+        // Only our own messages get their ids later.
+        if let Err(error) = self.history.append(target, entry, entry.sender == self.nick) {
             self.history_error = Some(format!("{}: {error}", t("History not saved", "Nie zapisano historii")));
         }
     }
@@ -1206,7 +1215,7 @@ mod tests {
         }
 
         fn history(&self) -> History {
-            History::new(self.0.clone(), None)
+            History::new(self.0.join("old"), self.0.clone())
         }
     }
 
@@ -1611,9 +1620,9 @@ mod tests {
     fn a_bookmark_finds_its_message_however_old_it_is() {
         let dir = Dir::new();
         let old = |n: i32| Entry { time: format!("2025-{:02}-{:02} {:02}:{:02}:00", n / 40320 + 1, n / 1440 % 28 + 1, n / 60 % 24, n % 60), sender: "bob".into(), text: format!("old {n}"), ..Entry::default() };
-        let mut history = dir.history();
+        let history = dir.history();
         for n in 0..3000 {
-            history.append("#chan", &old(n)).unwrap();
+            history.append("#chan", &old(n), false).unwrap();
         }
         let mark = |n| Bookmark::new("s", "#chan", &Line::new(old(n))).unwrap();
         let mut model = model(&dir, &JOINED);

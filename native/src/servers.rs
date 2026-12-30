@@ -36,7 +36,9 @@ pub struct Server {
     pub username: String,
     pub real_name: String,
     pub channels: Vec<String>,
-    /// Folder with the history of the Tauri client, inside its `logs` folder.
+    /// The nicks of open private conversations.
+    pub private: Vec<String>,
+    /// Folder with the history, when it is not named after the id.
     pub luna_logs: Option<String>,
     /// Whether to connect when the app starts.
     pub connect: bool,
@@ -73,6 +75,7 @@ impl Default for Server {
             username: String::new(),
             real_name: String::new(),
             channels: Vec::new(),
+            private: Vec::new(),
             luna_logs: None,
             connect: true,
             reconnect: true,
@@ -419,7 +422,7 @@ pub fn save_trusted(dir: &Path, hosts: &BTreeSet<String>) -> io::Result<()> {
 
 /// Forgets all settings and servers. The history stays.
 pub fn reset(dir: &Path) -> io::Result<()> {
-    for name in [CLIENT, TRUSTED, crate::alerts::FILE, crate::luna::FILE, crate::reactions::FILE, SERVERS] {
+    for name in [crate::handover::FILE, CLIENT, TRUSTED, crate::alerts::FILE, crate::luna::FILE, crate::reactions::FILE, SERVERS] {
         match std::fs::remove_file(dir.join(name)) {
             Err(error) if error.kind() != io::ErrorKind::NotFound => return Err(error),
             _ => {}

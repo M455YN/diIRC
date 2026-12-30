@@ -16,6 +16,8 @@
 /build
 /dist
 src-tauri/target/
+# The native client on its way into the installers
+src-tauri/binaries/
 
 # devtools data
 /devtools/bot-joiner/config.json

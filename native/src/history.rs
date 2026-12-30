@@ -1,11 +1,11 @@
 //! Chat history on disk, one file per conversation, in the format of the Tauri client:
 //! `[2026-12-29 16:00:00] <nick> text`, optionally followed by U+001E and JSON metadata.
-//! The Tauri client's own logs are only read, never written.
+//! Both clients write to the same files, so a conversation goes on in either of them.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 use std::fmt;
 use std::fs::File;
-use std::io::{self, Read, Seek, SeekFrom, Write};
+use std::io::{self, BufRead, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
@@ -43,54 +43,176 @@ struct Meta {
     rp: Option<String>,
 }
 
-#[derive(Debug, Default)]
+/// The files of one server, shared with the Tauri client.
+#[derive(Debug, Clone, Default)]
 pub struct History {
-    own: PathBuf,
-    luna: Option<PathBuf>,
-    files: HashMap<String, File>,
+    shared: PathBuf,
+    /// Where older versions of this client kept their own; emptied by `adopt`.
+    old: PathBuf,
 }
 
 impl History {
-    pub fn new(own: PathBuf, luna: Option<PathBuf>) -> Self {
-        Self { own, luna, files: HashMap::new() }
+    pub fn new(old: PathBuf, shared: PathBuf) -> Self {
+        Self { shared, old }
     }
 
-    /// The newest `count` entries of a conversation, from both clients.
+    /// Moves what older versions wrote into the shared files. When that fails, `load` still finds it.
+    pub fn adopt(&self) -> io::Result<()> {
+        merge(&self.old, &self.shared)
+    }
+
+    /// The newest `count` entries of a conversation.
     pub fn load(&self, target: &str, count: usize) -> io::Result<Vec<Entry>> {
-        let mut entries = match self.luna.as_deref().and_then(|dir| luna_file(dir, target)) {
-            Some(path) => tail(&path, count)?,
-            None => Vec::new(),
-        };
-        // Both clients may have been running at the same time.
-        let key = |entry: &Entry| (entry.time.clone(), entry.sender.clone(), entry.text.clone());
-        let seen: HashSet<_> = entries.iter().map(key).collect();
-        // An own message can take two lines, the other one with its id.
-        let own = tail(&self.own.join(file_name(target)), count * 2)?;
-        entries.extend(own.into_iter().filter(|entry| !seen.contains(&key(entry))));
-        entries.sort_by(|a, b| a.time.cmp(&b.time));
-        entries.drain(..entries.len().saturating_sub(count));
+        let mut entries = tail(&luna_file(&self.shared, target), count)?;
+        let old = tail(&self.old.join(old_name(target)), count)?;
+        if !old.is_empty() {
+            let seen: HashSet<_> = entries.iter().map(key).collect();
+            entries.extend(old.into_iter().filter(|entry| !seen.contains(&key(entry))));
+            entries.sort_by(|a, b| a.time.cmp(&b.time));
+            entries.drain(..entries.len().saturating_sub(count));
+        }
         Ok(entries)
     }
 
-    pub fn append(&mut self, target: &str, entry: &Entry) -> io::Result<()> {
-        let name = file_name(target);
-        if !self.files.contains_key(&name) {
-            std::fs::create_dir_all(&self.own)?;
-            let file = File::options().create(true).append(true).open(self.own.join(&name))?;
-            self.files.insert(name.clone(), file);
+    /// Goes through a whole conversation without keeping it in memory.
+    pub fn each(&self, target: &str, mut act: impl FnMut(Entry)) -> io::Result<()> {
+        if self.old.join(old_name(target)).exists() {
+            self.load(target, usize::MAX)?.into_iter().for_each(act);
+            return Ok(());
         }
-        let text = entry.text.replace(['\r', '\n', META], " ");
-        let reply = entry.reply.clone().unwrap_or_default();
-        let some = |text: String| Some(text).filter(|text| !text.is_empty());
-        let meta = Meta { m: entry.id.clone(), r: reply.id, rn: some(reply.nick), rp: some(reply.preview) };
-        let meta = if entry.id.is_some() || entry.reply.is_some() { format!("{META}{}", serde_json::to_string(&meta)?) } else { String::new() };
-        (&self.files[&name]).write_all(format!("[{}] <{}> {text}{meta}\n", entry.time, entry.sender).as_bytes())
+        let file = match File::open(luna_file(&self.shared, target)) {
+            Ok(file) => file,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
+            Err(error) => return Err(error),
+        };
+        let mut file = io::BufReader::with_capacity(64 * 1024, file);
+        let mut line = Vec::new();
+        while file.read_until(b'\n', &mut line)? > 0 {
+            if let Some(entry) = parse(String::from_utf8_lossy(&line).trim_end_matches(['\r', '\n'])) {
+                act(entry);
+            }
+            line.clear();
+        }
+        Ok(())
+    }
+
+    /// `own` leaves room for the id that the server gives to our message a moment later.
+    pub fn append(&self, target: &str, entry: &Entry, own: bool) -> io::Result<()> {
+        std::fs::create_dir_all(&self.shared)?;
+        // Opened every time, because the Tauri client replaces the file when a message is edited.
+        let mut file = File::options().create(true).append(true).open(luna_file(&self.shared, target))?;
+        file.write_all(write(entry, own)?.as_bytes())
+    }
+
+    /// Adds the id of a message that is already there, without moving any line: the Tauri client knows lines by their place.
+    pub fn confirm(&self, target: &str, time: &str, sender: &str, id: &str) -> io::Result<()> {
+        const RECENT: u64 = 256 * 1024;
+        let mut file = File::options().read(true).write(true).open(luna_file(&self.shared, target))?;
+        let mut place = file.metadata()?.len().saturating_sub(RECENT);
+        file.seek(SeekFrom::Start(place))?;
+        let mut data = Vec::new();
+        file.read_to_end(&mut data)?;
+        for line in data.split_inclusive(|byte| *byte == b'\n') {
+            let start = place;
+            place += line.len() as u64;
+            let Some(mark) = line.iter().position(|byte| *byte == META as u8) else { continue };
+            let Some(entry) = std::str::from_utf8(line).ok().and_then(|line| parse(line.trim_end_matches(['\r', '\n']))) else { continue };
+            // The server confirms messages in the order they were sent.
+            if entry.id.is_some() || entry.time != time || entry.sender != sender {
+                continue;
+            }
+            let old = line[mark + 1..].trim_ascii_end();
+            let room = line[mark + 1..].iter().filter(|byte| !matches!(byte, b'\r' | b'\n')).count();
+            // Keeps the fields that only the Tauri client uses.
+            let Ok(mut meta) = serde_json::from_slice::<serde_json::Map<String, serde_json::Value>>(old) else { continue };
+            meta.insert("m".into(), id.into());
+            let mut json = serde_json::to_vec(&meta)?;
+            if json.len() <= room {
+                json.resize(room, b' ');
+                file.seek(SeekFrom::Start(start + mark as u64 + 1))?;
+                file.write_all(&json)?;
+            }
+            // shortcut: an id longer than the room is not kept, as in the Tauri client.
+            break;
+        }
+        Ok(())
     }
 }
 
-/// `#Chan` -> `#chan.log`, `Bob|away` -> `@bob%7caway.log`. Unlike in the Tauri client two
-/// conversations never share a file, and the `@` avoids names reserved by Windows (`con`, `nul`).
-fn file_name(target: &str) -> String {
+fn key(entry: &Entry) -> (String, String, String) {
+    (entry.time.clone(), entry.sender.clone(), entry.text.clone())
+}
+
+fn write(entry: &Entry, own: bool) -> io::Result<String> {
+    /// As `MSGID_PATCH_RESERVE` in src-tauri.
+    const ROOM: usize = 96;
+    let text = entry.text.replace(['\r', '\n', META], " ");
+    let reply = entry.reply.clone().unwrap_or_default();
+    let some = |text: String| Some(text).filter(|text| !text.is_empty());
+    let meta = Meta { m: entry.id.clone(), r: reply.id, rn: some(reply.nick), rp: some(reply.preview) };
+    let room = if own && entry.id.is_none() { ROOM } else { 0 };
+    let meta = if room > 0 || entry.id.is_some() || entry.reply.is_some() { format!("{META}{}{:room$}", serde_json::to_string(&meta)?, "") } else { String::new() };
+    Ok(format!("[{}] <{}> {text}{meta}\n", entry.time, entry.sender))
+}
+
+/// Puts the logs of one folder into those of another, each message at its time. The files that were read stay under another name.
+pub fn merge(from: &Path, to: &Path) -> io::Result<()> {
+    let files = match std::fs::read_dir(from) {
+        Ok(files) if from != to => files,
+        Err(error) if error.kind() != io::ErrorKind::NotFound => return Err(error),
+        _ => return Ok(()),
+    };
+    for file in files.flatten().map(|file| file.path()) {
+        if file.extension().is_some_and(|extension| extension == "log") {
+            merge_file(&file, to)?;
+            std::fs::rename(&file, file.with_extension("log.merged"))?;
+        }
+    }
+    Ok(())
+}
+
+fn merge_file(from: &Path, to: &Path) -> io::Result<()> {
+    let target = conversation(&from.file_stem().unwrap_or_default().to_string_lossy());
+    let path = luna_file(to, &target);
+    let old = match std::fs::read(&path) {
+        Ok(old) => old,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Vec::new(),
+        Err(error) => return Err(error),
+    };
+    // Another program that has the file open would go on writing to the one that is replaced.
+    #[cfg(windows)]
+    if !old.is_empty() {
+        std::os::windows::fs::OpenOptionsExt::share_mode(File::options().read(true), 0).open(&path)?;
+    }
+    let lines: Vec<(&[u8], Option<Entry>)> = old.split_inclusive(|byte| *byte == b'\n').map(|line| (line, parse(String::from_utf8_lossy(line).trim_end()))).collect();
+    // Without the space at the end, which `parse` above lost.
+    let trimmed = |entry: &Entry| (entry.time.clone(), entry.sender.clone(), entry.text.trim_end().to_string());
+    let seen: HashSet<_> = lines.iter().filter_map(|(_, entry)| entry.as_ref().map(trimmed)).collect();
+    let mut new = tail(from, usize::MAX)?.into_iter().filter(|entry| !seen.contains(&trimmed(entry))).peekable();
+    if new.peek().is_none() {
+        return Ok(());
+    }
+    let mut merged = Vec::with_capacity(old.len());
+    for (line, entry) in &lines {
+        while let Some(new) = new.next_if(|new| entry.as_ref().is_some_and(|entry| new.time < entry.time)) {
+            merged.extend(write(&new, false)?.bytes());
+        }
+        merged.extend(*line);
+    }
+    if merged.last().is_some_and(|byte| *byte != b'\n') {
+        merged.push(b'\n');
+    }
+    for new in new {
+        merged.extend(write(&new, false)?.bytes());
+    }
+    if !old.is_empty() {
+        std::fs::write(from.with_extension("log.before"), &old)?;
+    }
+    crate::servers::write(to, &path.file_name().unwrap_or_default().to_string_lossy(), &merged)
+}
+
+/// How older versions named the files: `#Chan` -> `#chan.log`, `Bob|away` -> `@bob%7caway.log`.
+fn old_name(target: &str) -> String {
     let mut name = String::from(if crate::model::is_channel(target) { "" } else { "@" });
     for byte in target.to_lowercase().bytes() {
         match byte {
@@ -101,15 +223,30 @@ fn file_name(target: &str) -> String {
     name + ".log"
 }
 
-/// Same rule as `safe_log_component` in src-tauri; the letter case can differ on Linux.
-fn luna_file(dir: &Path, target: &str) -> Option<PathBuf> {
-    let safe: String = target
-        .chars()
-        .map(|c| if c.is_ascii_alphanumeric() || "-_.#".contains(c) { c } else { '_' })
-        .collect();
-    let name = format!("{}.log", safe.trim_matches('.'));
-    let mut files = std::fs::read_dir(dir).ok()?.flatten();
-    files.find(|file| file.file_name().eq_ignore_ascii_case(&name)).map(|file| file.path())
+/// The other way round. The names of the Tauri client stay as they are.
+fn conversation(name: &str) -> String {
+    let mut parts = name.strip_prefix('@').unwrap_or(name).split('%');
+    let mut bytes = parts.next().unwrap_or_default().as_bytes().to_vec();
+    for part in parts {
+        let code = part.get(..2).and_then(|code| u8::from_str_radix(code, 16).ok());
+        bytes.extend(code);
+        bytes.extend(part.get(2..).unwrap_or_default().bytes());
+    }
+    String::from_utf8_lossy(&bytes).into_owned()
+}
+
+/// Where the Tauri client keeps a conversation, by the rule of `safe_log_component` in src-tauri. The letter case can differ on Linux.
+/// shortcut: `bob|` and `bob^` share a file, as there; both need another rule to change that.
+fn luna_file(dir: &Path, target: &str) -> PathBuf {
+    let safe: String = target.chars().map(|c| if c.is_ascii_alphanumeric() || "-_.#".contains(c) { c } else { '_' }).collect();
+    let safe = Some(safe.trim_matches('.')).filter(|safe| !safe.is_empty()).unwrap_or("unknown");
+    let path = dir.join(format!("{safe}.log"));
+    if path.exists() {
+        return path;
+    }
+    let files = std::fs::read_dir(dir).into_iter().flatten().flatten();
+    let is_same = |file: &std::fs::DirEntry| path.file_name().is_some_and(|name| file.file_name().eq_ignore_ascii_case(name));
+    files.map(|file| (is_same(&file), file.path())).find(|(same, _)| *same).map_or(path.clone(), |(_, found)| found)
 }
 
 /// Reads the last `count` lines without loading the whole file.
@@ -209,32 +346,65 @@ mod tests {
         history.load(target, count).unwrap().into_iter().map(|entry| entry.text).collect()
     }
 
-    #[test]
-    fn merges_logs_of_both_clients_and_never_writes_to_the_old_ones() {
-        let dir = std::env::temp_dir().join(format!("luna-history-{}", crate::servers::new_id()));
-        let luna = dir.join("luna");
-        std::fs::create_dir_all(&luna).unwrap();
-        let old = "[2026-12-29 10:00:00] <al> first\u{1e}{\"m\":\"x\"}     \n[2026-12-29 10:00:02] <al> both\nbroken line\n";
-        std::fs::write(luna.join("#Chan_x.log"), old).unwrap();
+    fn folder(name: &str) -> PathBuf {
+        std::env::temp_dir().join(format!("luna-{name}-{}", crate::servers::new_id()))
+    }
 
-        let mut history = History::new(dir.join("own"), Some(luna.clone()));
-        for new in [entry("10:00:01", "bob", "between"), entry("10:00:02", "al", "both"), entry("10:00:03", "bob", "a\nb")] {
-            history.append("#chan/x", &new).unwrap();
-        }
-        assert_eq!(texts(&history, "#chan/x", 100), ["first", "between", "both", "a b"]);
-        assert_eq!(texts(&history, "#CHAN/x", 2), ["both", "a b"]);
+    #[test]
+    fn logs_of_older_versions_move_into_the_shared_ones() {
+        let dir = folder("history");
+        let (old, shared) = (dir.join("old"), dir.join("luna"));
+        std::fs::create_dir_all(&shared).unwrap();
+        std::fs::create_dir_all(&old).unwrap();
+        let first = "[2026-12-29 10:00:00] <al> first\u{1e}{\"m\":\"x\",\"i\":\"1\"}     \n";
+        let last = "[2026-12-29 10:00:02] <al> both\nbroken line\n";
+        std::fs::write(shared.join("#Chan_x.log"), format!("{first}{last}")).unwrap();
+        let own = "[2026-12-29 10:00:01] <bob> between\n[2026-12-29 10:00:01] <bob> \u{1e}{\"m\":\"b\"}\n[2026-12-29 10:00:02] <al> both\n[2026-12-29 10:00:03] <bob> a b\n";
+        std::fs::write(old.join("#chan%2fx.log"), own).unwrap();
+        std::fs::write(old.join("@ala%7c.log"), "[2026-12-29 10:00:03] <ala|> hej\n").unwrap();
+
+        let history = History::new(old.clone(), shared.clone());
+        let expected = ["first", "between", "both", "a b"];
+        assert_eq!(texts(&history, "#chan/x", 100), expected, "also before they are moved");
+        history.adopt().unwrap();
+        history.adopt().unwrap();
+        assert_eq!(texts(&history, "#CHAN/x", 100), expected);
+        assert_eq!(texts(&history, "#chan/x", 3), ["both", "a b"], "the broken line counts too");
+        assert_eq!(texts(&history, "ala|", 100), ["hej"]);
         assert_eq!(texts(&history, "#other", 100), [""; 0]);
-        assert_eq!(std::fs::read_to_string(luna.join("#Chan_x.log")).unwrap(), old);
-        assert_eq!(luna_folders(&dir)[0].to_string(), "#Chan_x");
+        let merged = "[2026-12-29 10:00:01] <bob> between\u{1e}{\"m\":\"b\"}\n";
+        assert_eq!(std::fs::read_to_string(shared.join("#Chan_x.log")).unwrap(), format!("{first}{merged}{last}[2026-12-29 10:00:03] <bob> a b\n"));
+        assert_eq!(std::fs::read_to_string(old.join("#chan%2fx.log.before")).unwrap(), format!("{first}{last}"));
+        assert_eq!(std::fs::read_to_string(old.join("#chan%2fx.log.merged")).unwrap(), own);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn ids_come_later_without_moving_a_line() {
+        let dir = folder("ids");
+        let history = History::new(dir.join("old"), dir.clone());
+        for new in [entry("10:00:01", "me", "raz\ndwa"), entry("10:00:01", "me", "trzy")] {
+            history.append("Bob|", &new, true).unwrap();
+        }
+        let path = dir.join("Bob_.log");
+        let before = std::fs::read_to_string(&path).unwrap();
+        for id in ["id-1", "id-2"] {
+            history.confirm("bob|", "2026-12-29 10:00:01", "me", id).unwrap();
+        }
+        history.confirm("bob|", "2026-12-29 10:00:01", "me", "nobody").unwrap();
+        let after = std::fs::read_to_string(&path).unwrap();
+        assert_eq!((before.len(), before.find("[2026-12-29 10:00:01] <me> trzy")), (after.len(), after.find("[2026-12-29 10:00:01] <me> trzy")));
+        let loaded: Vec<_> = history.load("bob|", 9).unwrap().into_iter().map(|entry| (entry.text, entry.id.unwrap())).collect();
+        assert_eq!(loaded, [("raz dwa".into(), "id-1".into()), ("trzy".into(), "id-2".to_string())]);
         std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
     fn long_files_are_read_from_the_end() {
         let dir = std::env::temp_dir().join(format!("luna-tail-{}", crate::servers::new_id()));
-        let mut history = History::new(dir.clone(), None);
+        let history = History::new(dir.join("old"), dir.clone());
         for i in 0..5000 {
-            history.append("bob", &entry("10:00:00", "bob", &format!("żółw {i} {}", "x".repeat(60)))).unwrap();
+            history.append("bob", &entry("10:00:00", "bob", &format!("żółw {i} {}", "x".repeat(60))), false).unwrap();
         }
         let loaded = texts(&history, "bob", 1500);
         assert_eq!(loaded.len(), 1500);
@@ -243,10 +413,11 @@ mod tests {
     }
 
     #[test]
-    fn every_conversation_has_its_own_safe_file() {
-        assert_eq!(file_name("#Chan"), "#chan.log");
-        assert_eq!(file_name("con"), "@con.log");
-        assert_eq!(file_name("#../x"), "#..%2fx.log");
-        assert_ne!(file_name("bob|"), file_name("bob^"));
+    fn names_of_files_lead_back_to_the_conversation() {
+        for name in ["#chan", "con", "#../x", "bob|", "żółw", "a%b"] {
+            assert_eq!(conversation(old_name(name).trim_end_matches(".log")), name);
+        }
+        let file = |target| luna_file(Path::new("nowhere"), target).file_name().unwrap().to_string_lossy().into_owned();
+        assert_eq!([file("#Chan"), file("../x"), file("..")], ["#Chan.log", "_x.log", "unknown.log"]);
     }
 }

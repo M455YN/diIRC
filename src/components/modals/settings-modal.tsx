@@ -66,11 +66,13 @@ import {
   BUILD_UPDATE_CHANNEL,
   UPDATE_CHANNELS,
   checkForAppUpdate,
+  isTauriEnvironment,
   resolveUpdateChannelId,
 } from "@/lib/update-service";
 import { Update } from "@tauri-apps/plugin-updater";
 import tauriConfig from "../../../src-tauri/tauri.conf.json";
 import { SettingsTransferSection } from "@/components/settings/transfer-section";
+import { NativeSection } from "@/components/settings/native-section";
 import { MobileSettingsModal } from "@/components/mobile/mobile-settings";
 import { useTheme } from "next-themes";
 import { useAppearanceStyleStore, useIsWindows11, type AppearanceStyle, type MessageLayout, type WindowMaterial } from "@/hooks/use-appearance-style";
@@ -153,6 +155,7 @@ const SETTINGS_SEARCH_INDEX: { key: string; tab: SettingsTab }[] = [
   { key: "settings.items.pomf", tab: "media" },
   { key: "settings.items.imageAuth", tab: "media" },
   { key: "settings.items.softwareUpdates", tab: "app" },
+  { key: "settings.sections.native", tab: "app" },
   { key: "settings.items.updateChannel", tab: "app" },
   { key: "settings.items.checkUpdates", tab: "app" },
 ];
@@ -1664,6 +1667,11 @@ export const SettingsModal = () => {
                 </div>
                 </div>
               </SettingsSection>
+              {isTauriEnvironment() && (
+                <SettingsSection title={t("settings.sections.native")}>
+                  <NativeSection />
+                </SettingsSection>
+              )}
               <SettingsSection title={t("settings.sections.transfer")}>
                 <SettingsTransferSection />
               </SettingsSection>

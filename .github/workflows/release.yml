@@ -14,10 +14,11 @@ jobs:
       fail-fast: false
       matrix:
         include:
+          # The extra configuration builds the native client too and puts it into the installers.
           - platform: 'ubuntu-22.04'
-            args: ''
+            args: '--config src-tauri/tauri.native.conf.json'
           - platform: 'windows-latest'
-            args: ''
+            args: '--config src-tauri/tauri.native.conf.json'
 
     runs-on: ${{ matrix.platform }}
     steps:
@@ -65,7 +66,9 @@ jobs:
       - name: Rust cache
         uses: swatinem/rust-cache@v2
         with:
-          workspaces: './src-tauri -> target'
+          workspaces: |
+            ./src-tauri -> target
+            ./native -> target
           cache-on-failure: true
           shared-key: "tauri-${{ matrix.platform }}"
           save-always: true
@@ -75,7 +78,7 @@ jobs:
         run: |
           sudo sed -i 's/azure.archive.ubuntu.com/archive.ubuntu.com/g' /etc/apt/sources.list
           sudo apt-get update
-          sudo apt-get install -y libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf pkg-config libxkbcommon-dev libwayland-dev
 
       - name: install frontend dependencies
         run: npm ci
@@ -99,41 +102,11 @@ jobs:
           updaterJsonKeepSignatures: true
           args: ${{ matrix.args }}
 
-  # The client without a webview, added to the same release. It is one file to run, without an installer.
-  # It updates itself from here: native/src/update.rs expects these file names and signatures.
-  build-native:
-    needs: build-tauri
-    permissions:
-      contents: write
-    strategy:
-      fail-fast: false
-      matrix:
-        platform: ['ubuntu-22.04', 'windows-latest']
-    runs-on: ${{ matrix.platform }}
-    steps:
-      - uses: actions/checkout@v4
-
-      - name: install Rust stable
-        uses: dtolnay/rust-toolchain@stable
-
-      - name: Rust cache
-        uses: swatinem/rust-cache@v2
-        with:
-          workspaces: './native -> target'
-          cache-on-failure: true
-          shared-key: 'native-${{ matrix.platform }}'
-
-      - name: install dependencies (ubuntu only)
-        if: matrix.platform == 'ubuntu-22.04'
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y pkg-config libxkbcommon-dev libwayland-dev
-
-      - name: Build
-        working-directory: native
-        run: cargo build --release
-
-      - name: Sign and attach to the release
+      # The same native client also stands alone in the release: one file to run, without an installer.
+      # It updates itself from here: native/src/update.rs expects these file names and signatures.
+      - name: Attach the native client to the release
+        # The desktop updater must not wait for it.
+        continue-on-error: true
         shell: bash
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -290,8 +263,8 @@ jobs:
   # Forks publish only once every platform has been uploaded; the updater reads /releases/latest,
   # which skips drafts and prereleases. The upstream repo keeps its draft for manual review.
   publish-release:
-    needs: [build-tauri, build-native, build-android, attach-android]
-    # Publish even when the native client or the optional Android build failed, so the desktop updater is never blocked by it.
+    needs: [build-tauri, build-android, attach-android]
+    # Publish even when the optional Android build failed, so the desktop updater is never blocked by it.
     if: ${{ !cancelled() && github.repository != 'TheStami/diIRC' && needs.build-tauri.result == 'success' }}
     runs-on: ubuntu-22.04
     permissions:

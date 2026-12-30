@@ -4,6 +4,7 @@
 use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
+use serde_json::{Map, Value};
 
 use crate::model::is_channel;
 
@@ -50,6 +51,29 @@ pub struct Reactions(BTreeMap<String, Chat>);
 impl Reactions {
     pub fn chat(&self, server: &str, name: &str) -> Option<&Chat> {
         self.0.get(&key(server, name))
+    }
+
+    /// Chat -> `author|hash` -> emoji -> nick -> true, the shape that both clients exchange (`handover.ts`).
+    pub fn to_map(&self) -> Value {
+        let nicks = |nicks: &[String]| nicks.iter().map(|nick| (nick.clone(), true.into())).collect::<Map<_, _>>();
+        let kinds = |kinds: &[Kind]| kinds.iter().map(|(emoji, who)| (emoji.clone(), nicks(who).into())).collect::<Map<_, _>>();
+        let chat = |chat: &Chat| chat.0.iter().map(|one| (format!("{}|{:x}", one.author.to_lowercase(), one.hash), kinds(&one.kinds).into())).collect::<Map<_, _>>();
+        self.0.iter().map(|(name, one)| (name.clone(), chat(one).into())).collect::<Map<_, _>>().into()
+    }
+
+    pub fn from_map(map: &Value) -> Self {
+        let object = |value: &Value| value.as_object().cloned().unwrap_or_default();
+        let mut all = Self::default();
+        for (name, chat) in object(map) {
+            let messages = object(&chat).into_iter().filter_map(|(message, kinds)| {
+                let (author, hash) = message.rsplit_once('|')?;
+                let kinds = object(&kinds).into_iter().map(|(emoji, nicks)| (emoji, object(&nicks).into_iter().map(|(nick, _)| nick).collect::<Vec<_>>()));
+                let kinds: Vec<Kind> = kinds.filter(|(_, nicks)| !nicks.is_empty()).take(MAX_KINDS).collect();
+                (!kinds.is_empty()).then_some(Reacted { author: author.into(), hash: u32::from_str_radix(hash, 16).ok()?, kinds })
+            });
+            all.0.insert(name, Chat(messages.take(MAX_MESSAGES).collect()));
+        }
+        all
     }
 
     /// Returns whether anything changed.

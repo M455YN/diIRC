@@ -61,6 +61,11 @@ impl<'a> Writer<'a> {
         self.blocks(&blocks, normal())
     }
 
+    /// A text that is always formatted, like the notes of a version.
+    pub fn document(&mut self) -> Element<'static, Message> {
+        self.blocks(&parse(self.text), normal())
+    }
+
     /// A message sent with /me: without formatting, after the name of the author.
     pub fn action(&mut self, name: &str) -> Element<'static, Message> {
         let start = vec![

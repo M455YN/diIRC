@@ -6,7 +6,7 @@ import { isTauriEnvironment } from "@/lib/update-service";
 import { invoke } from "@tauri-apps/api/core";
 import { useExtensionStore } from "@/hooks/use-extension-store";
 import { installExtensionSource, setExtensionEnabled } from "@/lib/extensions/host";
-import type { Server } from "@/types";
+import type { Profile, Server } from "@/types";
 
 const FORMAT = "luna-irc-export";
 const VERSION = 1;
@@ -162,6 +162,30 @@ export async function pickImportFile(): Promise<string | null> {
   return typeof path === "string" ? readTextFile(path) : null;
 }
 
+/** Makes a server of the store from one in a file. */
+export function importedServer(raw: Json, id: string, profile: Profile): Server {
+  const nicks: string[] = Array.isArray(raw.nicknames) && raw.nicknames.length ? raw.nicknames : ["ReactUser"];
+  return {
+    ...raw,
+    id,
+    profileId: profile.id,
+    inviteCode: `invite-${uuidv4().slice(0, 8)}`,
+    port: raw.port || 6667,
+    nicknames: nicks,
+    channels: (Array.isArray(raw.channels) ? raw.channels : [])
+      .filter((c: any) => c && typeof c.name === "string")
+      .map((c: any) => ({
+        id: `channel-${uuidv4().slice(0, 8)}`,
+        name: c.name,
+        type: c.type ?? "TEXT",
+        key: c.key,
+        profileId: profile.id,
+        serverId: id,
+      })),
+    members: [{ id: `member-${uuidv4().slice(0, 8)}`, profileId: profile.id, profile: { ...profile, name: nicks[0] }, serverId: id }],
+  } as Server;
+}
+
 /** Parses and applies an export file. Throws an Error with a user-readable message when the file is not valid. */
 export function applyImport(
   text: string,
@@ -195,34 +219,7 @@ export function applyImport(
       const id = typeof raw.id === "string" && !taken.has(raw.id) ? raw.id : `server-${uuidv4().slice(0, 8)}`;
       taken.add(id);
       newServerIds.add(id);
-      const memberId = `member-${uuidv4().slice(0, 8)}`;
-      const nicks: string[] = Array.isArray(raw.nicknames) && raw.nicknames.length ? raw.nicknames : ["ReactUser"];
-      fresh.push({
-        ...raw,
-        id,
-        profileId: store.currentProfile.id,
-        inviteCode: `invite-${uuidv4().slice(0, 8)}`,
-        port: raw.port || 6667,
-        nicknames: nicks,
-        channels: (Array.isArray(raw.channels) ? raw.channels : [])
-          .filter((c: any) => c && typeof c.name === "string")
-          .map((c: any) => ({
-            id: `channel-${uuidv4().slice(0, 8)}`,
-            name: c.name,
-            type: c.type ?? "TEXT",
-            key: c.key,
-            profileId: store.currentProfile.id,
-            serverId: id,
-          })),
-        members: [
-          {
-            id: memberId,
-            profileId: store.currentProfile.id,
-            profile: { ...store.currentProfile, name: nicks[0] },
-            serverId: id,
-          },
-        ],
-      } as Server);
+      fresh.push(importedServer(raw, id, store.currentProfile));
     }
     if (fresh.length) {
       useMockStore.setState((state) => ({

@@ -1,5 +1,6 @@
 //! The interface. Sizes, colours and texts follow the React client (`src/components`, `src/locales`).
 
+mod changelog;
 mod composer;
 mod features;
 mod form;
@@ -7,6 +8,7 @@ mod message_menu;
 mod markdown;
 mod palette;
 mod person;
+mod search;
 mod settings;
 
 use std::collections::HashSet;
@@ -75,6 +77,7 @@ icons! {
     BOLD_ICON = "bold";
     BELL_OFF = "bell-off";
     CHEVRON_DOWN = "chevron-down";
+    CHEVRON_LEFT = "chevron-left";
     CHEVRON_RIGHT = "chevron-right";
     CLOCK = "clock";
     BOOKMARK = "bookmark";
@@ -93,6 +96,7 @@ icons! {
     GLOBE = "globe";
     HASH = "hash";
     HEADING = "heading";
+    HISTORY = "history";
     HEART = "heart";
     HIGHLIGHTER = "highlighter";
     IMAGE = "image";
@@ -112,6 +116,8 @@ icons! {
     MIC = "mic";
     MONITOR = "monitor";
     MOON = "moon";
+    NEWEST = "arrow-down-wide-narrow";
+    OLDEST = "arrow-up-narrow-wide";
     PALETTE = "palette";
     REFRESH = "refresh-cw";
     RESET = "rotate-ccw";
@@ -141,6 +147,7 @@ icons! {
     QUOTE = "quote";
     RADIO = "radio";
     SCROLL = "scroll-text";
+    SEARCH = "search";
     SERVERS = "server";
     SETTINGS = "settings";
     SMILE = "smile";
@@ -269,7 +276,9 @@ impl App {
                 content = content.push(self.sidebar(session));
             }
             let mut body = row![self.chat(session, buffer)];
-            if shown(Panel::Users) && !buffer.members.is_empty() {
+            if let Some(window) = &self.search {
+                body = body.push(search::results(window, session));
+            } else if shown(Panel::Users) && !buffer.members.is_empty() {
                 body = body.push(self.users(session, buffer));
             }
             content = content.push(column![self.header(session, buffer), bar(Fill, 2, colors().edge, border::radius(0)), body]);
@@ -284,6 +293,11 @@ impl App {
             let left = if shown(Panel::Servers) { 80.0 } else { 8.0 };
             let menu = container(motion::unfold(opaque(server_menu(session)), false)).padding(padding::left(left).top(52));
             stack![mouse_area(space().width(Fill).height(Fill)).on_press(Message::Menu), menu]
+        }));
+        layers = layers.push(self.search.as_ref().zip(session).zip(self.search_popup()).map(|((window, session), popup)| {
+            // The button of the user list stands next to the field.
+            let has_users = !session.model.buffers[&session.model.active].members.is_empty();
+            search::popup(window, popup, if has_users { 52.0 } else { 12.0 })
         }));
         if let Some(form) = &self.form {
             layers = layers.push(sheet(form.view(self), session.is_some()));
@@ -300,6 +314,13 @@ impl App {
                 layers = layers.push(dialog(settings::reset(), true));
             } else if let Some(link) = &self.link {
                 layers = layers.push(dialog(link.view(), true));
+            }
+        } else if let Some(window) = &self.changelog {
+            layers = layers.push(sheet(changelog::view(window, &self.client, &self.media, &self.revealed), true));
+            if let Some(link) = &self.link {
+                layers = layers.push(dialog(link.view(), true));
+            } else if let Some(viewer) = &self.viewer {
+                layers = layers.push(viewer.view());
             }
         } else if let Some(prompt) = &self.prompt {
             layers = layers.push(dialog(prompt.view(), true));
@@ -529,7 +550,7 @@ impl App {
         });
         let topic = match (is_channel(key), buffer.topic.as_str()) {
             (false, _) => row![],
-            (true, "") => row![text(t("No topic set", "Brak tematu")).font(ITALIC).color(colors().faint).size(12)],
+            (true, "") => row![text(t("No topic set", "Brak tematu")).font(ITALIC).color(colors().faint).size(12).wrapping(text::Wrapping::None)],
             (true, topic) => {
                 let spans: Vec<text::Span<'a, String, Font>> = link_spans(topic).collect();
                 row![rich_text(spans).on_link_click(Message::Link).color(colors().muted).size(12).wrapping(text::Wrapping::None)]
@@ -547,6 +568,9 @@ impl App {
         header = header.push(shows_status.then(|| status(session)));
         let bookmarks = button(icon(BOOKMARK, 20.0, colors().muted)).padding(6).style(flat(None, 8.0)).on_press(Message::Bookmarks);
         header = header.push(tooltip(bookmarks, tip_box(t("Bookmarks", "Zakładki")), tooltip::Position::Bottom));
+        let label = text(t("Release notes", "Zmiany wersji")).size(12).font(SEMIBOLD).color(Color::WHITE).wrapping(text::Wrapping::None);
+        let changes = button(row![icon(HISTORY, 14.0, Color::WHITE), label].spacing(6).align_y(Center)).padding([6, 10]);
+        header = header.push(changes.style(filled(color!(0x059669), Color::WHITE)).on_press(Message::Changelog(crate::changelog::Do::Load)));
         if key != SERVER {
             let bell = icon(if is_channel(key) && self.is_muted(key) { BELL_OFF } else { BELL }, 20.0, colors().muted);
             let scope = Scope::Chat(session.server.id.clone(), buffer.name.clone());
@@ -556,6 +580,7 @@ impl App {
         if session.connection.is_none() {
             header = header.push(primary(t("Connect", "Połącz")).padding([5, 12]).on_press(Message::Connect));
         }
+        header = header.push((key != SERVER).then(|| search::field(self.search.as_ref())));
         if !buffer.members.is_empty() {
             header = header.push(toggle(
                 USERS,
@@ -1191,7 +1216,7 @@ fn sheet(content: Element<'_, Message>, can_close: bool) -> Element<'_, Message>
     let card = container(content).height(Fill).max_width(896).style(|_| container::background(colors().dialog).border(border::rounded(8).width(1).color(colors().edge)));
     let appearing = Shown::default();
     let shown = appearing.clone();
-    let card = container(motion::rise(opaque(card), appearing.clone(), colors().dialog, 8.0)).height(FillPortion(8));
+    let card = container(motion::rise(opaque(card), appearing.clone(), colors().dialog, 8.0)).height(FillPortion(8)).align_x(Center);
     let middle = column![space().height(FillPortion(1)), card, space().height(FillPortion(1))].align_x(Center);
     let backdrop = mouse_area(container(middle).center_x(Fill).height(Fill).padding([0, 16]).style(move |_| container::background(Color::BLACK.scale_alpha(0.6 * shown.part()))));
     motion::appear(opaque(if can_close { backdrop.on_press(Message::Cancel) } else { backdrop }), appearing)

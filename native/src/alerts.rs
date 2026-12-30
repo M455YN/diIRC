@@ -154,6 +154,16 @@ impl Alerts {
         }
     }
 
+    /// The conversations of a server with settings of their own.
+    pub fn chats<'a>(&'a self, server: &'a str) -> impl Iterator<Item = (&'a str, Rules)> {
+        self.saved.others.iter().filter_map(move |(key, rules)| Some((key.strip_prefix(server)?.strip_prefix('/')?, *rules)))
+    }
+
+    /// Drops the settings of a server and its conversations. They are written with the next `set`.
+    pub fn forget(&mut self, server: &str) {
+        self.saved.others.retain(|key, _| key.strip_prefix(server).is_none_or(|rest| !rest.is_empty() && !rest.starts_with('/')));
+    }
+
     /// What applies in the end; nothing is None.
     pub fn effective(&self, scope: &Scope) -> Rules {
         self.own(scope).or(scope.above().map_or(Rules::DEFAULT, |above| self.effective(&above)))

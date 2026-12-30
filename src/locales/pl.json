@@ -36,7 +36,8 @@
       "language": "Język",
       "updates": "Aktualizacje",
       "about": "O programie",
-      "transfer": "Import i eksport"
+      "transfer": "Import i eksport",
+      "native": "Wersja natywna"
     },
     "language": {
       "label": "Język",
@@ -351,6 +352,13 @@
       "version": "Wersja {{version}}",
       "authors": "Autorzy",
       "repo": "Kod źródłowy na GitHubie"
+    },
+    "native": {
+      "description": "Lżejsza Luna bez przeglądarki w środku. Ta wersja się zamknie, a wiadomości, rozmowy prywatne, reakcje, zakładki, serwery i ustawienia przejdą razem z Tobą. Skrót Luny będzie odtąd otwierał wersję natywną. W ustawieniach wersji natywnej możesz w każdej chwili wrócić tutaj.",
+      "run": "Uruchom wersję natywną",
+      "starting": "Uruchamianie…",
+      "notFound": "Nie znaleziono wersji natywnej. Uruchom ją raz samodzielnie (musi być aktualna), a ten przycisk zapamięta, gdzie jest.",
+      "failed": "Nie udało się uruchomić wersji natywnej: {{error}}"
     },
     "transfer": {
       "description": "Zapisz ustawienia i serwery do pliku lub przywróć je z pliku. Istniejące serwery nie są nadpisywane, duplikaty są pomijane.",

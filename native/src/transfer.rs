@@ -74,6 +74,10 @@ pub struct Export<'a> {
 
 impl Export<'_> {
     pub fn write(&self) -> String {
+        serde_json::to_string_pretty(&self.to_value()).unwrap_or_default()
+    }
+
+    pub fn to_value(&self) -> Value {
         let mut file = Map::new();
         let mut put = |key: &str, value: Value| drop(file.insert(key.into(), value));
         put("format", FORMAT.into());
@@ -96,7 +100,7 @@ impl Export<'_> {
         if !self.servers.is_empty() {
             put("servers", self.servers.iter().map(|(server, rules, channels)| self.server(server, rules, channels)).collect());
         }
-        serde_json::to_string_pretty(&file).unwrap_or_default()
+        file.into()
     }
 
     fn server(&self, server: &Server, rules: &Rules, channels: &[&String]) -> Value {
@@ -121,16 +125,7 @@ impl Export<'_> {
             "autoCollapseImages": name_or_default(FOLDS, server.fold_images),
             "customCommands": server.commands,
             "avatarsEnabled": server.avatars,
-            "notificationSettings": {
-                "sound": name_or_default(ON_OFF, rules.sound),
-                "popup": name_or_default(ON_OFF, rules.popup),
-                "taskbar": name_or_default(ON_OFF, rules.taskbar),
-                "soundCooldown": rules.cooldown.map_or(Value::from("default"), |seconds| (seconds * 1000).into()),
-                "soundPreset": name_or_default(TONES, rules.tone),
-                "dmSoundPreset": name_or_default(TONES, rules.private_tone),
-                "channelNotifications": name_or_default(CHANNELS, rules.channels),
-                "dmNotifications": name_or_default(PRIVATE, rules.private),
-            },
+            "notificationSettings": write_rules(rules),
             "channels": channels.iter().map(|channel| json!({ "name": channel, "type": "TEXT" })).collect::<Vec<_>>(),
         });
         if self.passwords && !server.password.is_empty() {
@@ -138,6 +133,42 @@ impl Export<'_> {
         }
         out
     }
+}
+
+/// The settings of a server or a conversation.
+pub fn write_rules(rules: &Rules) -> Value {
+    json!({
+        "sound": name_or_default(ON_OFF, rules.sound),
+        "popup": name_or_default(ON_OFF, rules.popup),
+        "taskbar": name_or_default(ON_OFF, rules.taskbar),
+        "soundCooldown": rules.cooldown.map_or(Value::from("default"), |seconds| (seconds * 1000).into()),
+        "soundPreset": name_or_default(TONES, rules.tone),
+        "dmSoundPreset": name_or_default(TONES, rules.private_tone),
+        "channelNotifications": name_or_default(CHANNELS, rules.channels),
+        "dmNotifications": name_or_default(PRIVATE, rules.private),
+    })
+}
+
+pub fn read_rules(rules: &Value) -> Rules {
+    Rules {
+        channels: find(CHANNELS, &rules["channelNotifications"]),
+        private: find(PRIVATE, &rules["dmNotifications"]),
+        sound: find(ON_OFF, &rules["sound"]),
+        tone: find(TONES, &rules["soundPreset"]),
+        private_tone: find(TONES, &rules["dmSoundPreset"]),
+        cooldown: rules["soundCooldown"].as_u64().map(|time| time / 1000),
+        popup: find(ON_OFF, &rules["popup"]),
+        taskbar: find(ON_OFF, &rules["taskbar"]),
+    }
+}
+
+pub fn is_same(one: &Server, other: &Server) -> bool {
+    (&one.host, one.port, one.title()) == (&other.host, other.port, other.title())
+}
+
+/// Whether an id can be the name of a folder.
+fn is_id(id: &str) -> bool {
+    !id.is_empty() && id.len() <= 64 && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
 }
 
 /// Lines like `/msg NickServ IDENTIFY ...`, `/oper` or `/join #channel key`.
@@ -214,7 +245,7 @@ fn settings(client: &Client, rules: Rules, trusted: &BTreeSet<String>, passwords
 /// A file that was read.
 #[derive(Debug, Clone)]
 pub struct Import {
-    file: Value,
+    pub file: Value,
 }
 
 impl Import {
@@ -321,20 +352,27 @@ impl Import {
         let mut skipped = 0;
         for file in self.file["servers"].as_array().into_iter().flatten() {
             let Some((mut server, rules)) = self.server(file) else { continue };
-            let is_same = |other: &Server| (&other.host, other.port, other.title()) == (&server.host, server.port, server.title());
-            if known.iter().any(|other| is_same(other)) || new.iter().any(|(other, _)| is_same(other)) {
+            if known.iter().any(|other| is_same(other, &server)) || new.iter().any(|(other, _)| is_same(other, &server)) {
                 skipped += 1;
                 continue;
             }
-            // The id becomes the name of a folder.
-            let is_name = !server.id.is_empty() && server.id.len() <= 64 && server.id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_');
             let is_taken = known.iter().copied().chain(new.iter().map(|(other, _)| other)).any(|other| other.id == server.id);
-            if !is_name || is_taken {
+            if !is_id(&server.id) || is_taken {
                 server.id = format!("{}-{}", servers::new_id(), new.len());
             }
             new.push((server, rules));
         }
         (new, skipped)
+    }
+
+    /// All of them with their ids, for a file from the Tauri client on this computer.
+    pub fn all_servers(&self) -> Vec<(Server, Rules)> {
+        self.file["servers"].as_array().into_iter().flatten().filter_map(|file| self.server(file)).filter(|(server, _)| is_id(&server.id)).collect()
+    }
+
+    pub fn has_picture(&self, server: &str) -> bool {
+        let servers = self.file["servers"].as_array().into_iter().flatten();
+        servers.filter(|file| file["id"] == server).any(|file| file["imageUrl"].as_str().is_some_and(|image| !image.is_empty()))
     }
 
     fn server(&self, file: &Value) -> Option<(Server, Rules)> {
@@ -357,18 +395,7 @@ impl Import {
         let maps = &self.file["serverMaps"];
         let logo = text(&file["imageUrl"]).and_then(|image| media::logo_from(&BASE64.decode(image.strip_prefix("data:image/")?.split_once(";base64,")?.1).ok()?));
         let commands = &file["customCommands"];
-        let rules = &file["notificationSettings"];
-        let on_off = |key: &str| find(ON_OFF, &rules[key]);
-        let rules = Rules {
-            channels: find(CHANNELS, &rules["channelNotifications"]),
-            private: find(PRIVATE, &rules["dmNotifications"]),
-            sound: on_off("sound"),
-            tone: find(TONES, &rules["soundPreset"]),
-            private_tone: find(TONES, &rules["dmSoundPreset"]),
-            cooldown: rules["soundCooldown"].as_u64().map(|time| time / 1000),
-            popup: on_off("popup"),
-            taskbar: on_off("taskbar"),
-        };
+        let rules = read_rules(&file["notificationSettings"]);
         let name = text(&file["name"]).unwrap_or_default();
         let server = Server {
             name: if name == host { String::new() } else { name },
@@ -381,6 +408,7 @@ impl Import {
             username: text(&file["username"]).unwrap_or_default(),
             real_name: text(&file["realname"]).unwrap_or_default(),
             channels,
+            private: Vec::new(),
             luna_logs: None,
             connect: file["autoConnect"].as_bool().unwrap_or(true),
             reconnect: file["autoReconnect"].as_bool().unwrap_or(true),

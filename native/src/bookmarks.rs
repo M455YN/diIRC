@@ -8,7 +8,7 @@ use serde::{Deserialize, Serialize};
 use crate::model::Line;
 use crate::servers;
 
-const FILE: &str = "bookmarks.json";
+pub const FILE: &str = "bookmarks.json";
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Bookmark {
@@ -31,8 +31,15 @@ impl Bookmark {
         self.server == server && self.chat.eq_ignore_ascii_case(chat)
     }
 
+    /// The Tauri client keeps only the start of a long text.
     pub fn is(&self, line: &Line) -> bool {
-        self.time == line.time && line.nick.as_ref() == Some(&self.nick) && self.text == line.text
+        self.time == line.time && line.nick.as_ref() == Some(&self.nick) && line.text.starts_with(&self.text)
+    }
+
+    /// The same in both clients (`bookmarkKey` in handover.ts).
+    /// shortcut: two bookmarks of one person in one second count as one when the client is changed; add the text if that happens.
+    pub fn key(&self) -> String {
+        format!("{}|{}|{}|{}", self.server, self.chat.to_lowercase(), self.time, self.nick.to_lowercase())
     }
 }
 

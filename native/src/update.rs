@@ -39,7 +39,7 @@ fn file_name(version: &Version) -> Option<String> {
     Some(format!("luna-native_{version}_{system}"))
 }
 
-fn client() -> Result<Client, String> {
+pub fn client() -> Result<Client, String> {
     let builder = Client::builder().user_agent("luna-native").https_only(true);
     builder.connect_timeout(Duration::from_secs(15)).read_timeout(Duration::from_secs(30)).build().map_err(|error| error.to_string())
 }
@@ -95,7 +95,7 @@ async fn download(client: &Client, releases: &str, key: &str, release: &Release)
 }
 
 /// None when there is no such file.
-async fn get(client: &Client, url: &str) -> Result<Option<Vec<u8>>, String> {
+pub async fn get(client: &Client, url: &str) -> Result<Option<Vec<u8>>, String> {
     let mut response = client.get(url).send().await.map_err(|error| error.to_string())?;
     if response.status() == StatusCode::NOT_FOUND {
         return Ok(None);

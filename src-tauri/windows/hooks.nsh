@@ -6,8 +6,8 @@
 !define LUNA_DISPLAY_NAME "Luna IRC"
 
 ; Rename a shortcut only when it points at this install, so an unrelated .lnk is left alone.
-!macro RenameOwnedShortcut _from _to
-  !insertmacro IsShortcutTarget "${_from}" "$INSTDIR\${MAINBINARYNAME}.exe"
+!macro RenameOwnedShortcut _from _to _target
+  !insertmacro IsShortcutTarget "${_from}" "${_target}"
   Pop $0
   ${If} $0 = 1
     Delete "${_to}"
@@ -18,8 +18,8 @@
 
 !macro ApplyLunaDisplayName
   WriteRegStr SHCTX "${UNINSTKEY}" "DisplayName" "${LUNA_DISPLAY_NAME}"
-  !insertmacro RenameOwnedShortcut "$SMPROGRAMS\${PRODUCTNAME}.lnk" "$SMPROGRAMS\${LUNA_DISPLAY_NAME}.lnk"
-  !insertmacro RenameOwnedShortcut "$DESKTOP\${PRODUCTNAME}.lnk" "$DESKTOP\${LUNA_DISPLAY_NAME}.lnk"
+  !insertmacro RenameOwnedShortcut "$SMPROGRAMS\${PRODUCTNAME}.lnk" "$SMPROGRAMS\${LUNA_DISPLAY_NAME}.lnk" "$INSTDIR\${MAINBINARYNAME}.exe"
+  !insertmacro RenameOwnedShortcut "$DESKTOP\${PRODUCTNAME}.lnk" "$DESKTOP\${LUNA_DISPLAY_NAME}.lnk" "$INSTDIR\${MAINBINARYNAME}.exe"
 !macroend
 
 !macro DeleteLunaShortcut _path
@@ -29,17 +29,22 @@
   ${EndIf}
 !macroend
 
+; This file is included before PRODUCTNAME and MAINBINARYNAME are defined. Macros are fine, they are expanded
+; later, but the function below is compiled at once, so it gets its paths from these variables.
+Var LunaProgram
+Var LunaDesktopShortcut
+
 !macro NSIS_HOOK_POSTINSTALL
   !insertmacro ApplyLunaDisplayName
+  StrCpy $LunaProgram "$INSTDIR\${MAINBINARYNAME}.exe"
+  StrCpy $LunaDesktopShortcut "$DESKTOP\${PRODUCTNAME}.lnk"
 !macroend
 
 ; The finish page creates the desktop shortcut after POSTINSTALL.
-; Skip when this run never registered an uninstaller, so a cancelled setup
-; does not create a stray uninstall key.
+; The variables are empty when nothing was installed, as in a cancelled setup.
 Function .onGUIEnd
-  ReadRegStr $0 SHCTX "${UNINSTKEY}" "UninstallString"
-  ${If} $0 != ""
-    !insertmacro ApplyLunaDisplayName
+  ${If} $LunaProgram != ""
+    !insertmacro RenameOwnedShortcut "$LunaDesktopShortcut" "$DESKTOP\${LUNA_DISPLAY_NAME}.lnk" "$LunaProgram"
   ${EndIf}
 FunctionEnd
 
@@ -49,5 +54,7 @@ FunctionEnd
   ${If} $UpdateMode <> 1
     !insertmacro DeleteLunaShortcut "$SMPROGRAMS\${LUNA_DISPLAY_NAME}.lnk"
     !insertmacro DeleteLunaShortcut "$DESKTOP\${LUNA_DISPLAY_NAME}.lnk"
+    ; The unpacked native client (src/handover.rs). Only the program is here; its settings are in $APPDATA.
+    RMDir /r "$LOCALAPPDATA\luna-native"
   ${EndIf}
 !macroend
