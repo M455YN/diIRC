@@ -41,13 +41,15 @@ Wiadomości z serwera idą tak: `connection.rs` → `online.rs` → `Model::rece
 | Okno serwera | `form.rs` | `view/form.rs` |
 | Powiadomienia i dźwięki | `alerts.rs`, `popup.rs`, `tone.rs` | |
 | Awatary i funkcje Luny | `luna.rs`, `features.rs`, `face.rs`, `media/small.rs` | `view/features.rs` |
+| Surowy log | `raw_log.rs`, `connection.rs` (`Sender`) | `view/raw_log.rs` |
+| Notatki | `notes.rs` | `view/notes.rs` |
 | Rozszerzenia | `extensions/` | `view/features.rs` |
 | Kafelki | `tiles.rs`, `drag.rs` | `view.rs` |
 | Historia na dysku | `history.rs`, `model/past.rs` | |
 | Przejście między wersjami | `handover.rs` | |
 | Aktualizacje i lista zmian | `update.rs`, `changelog.rs` | `view/changelog.rs` |
 | Kolory | | `view/palette.rs` |
-| Przyciski, ikony, pola | `motion.rs` (animacje) | `view/widgets.rs` |
+| Przyciski, ikony, pola | `motion.rs` (animacje), `on_hover.rs` (przyciski po najechaniu na wiadomość) | `view/widgets.rs` |
 | Małe okna z pytaniem | | `view/dialogs.rs` |
 
 Każdy plik zaczyna się od opisu, co w nim jest. Testy są na końcu plików albo obok, w `tests.rs`.

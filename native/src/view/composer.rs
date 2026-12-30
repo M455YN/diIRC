@@ -12,7 +12,7 @@ use crate::media::THUMBNAIL;
 use crate::{commands, emoji, INPUT_ID};
 
 /// The mark, icon and description of a button.
-const WRAPS: [(&str, &[u8], Both); 5] = [
+pub(super) const WRAPS: [(&str, &[u8], Both); 5] = [
     ("**", BOLD_ICON, Both("Bold (Ctrl+B)", "Pogrubienie (Ctrl+B)")),
     ("*", ITALIC_ICON, Both("Italic (Ctrl+I)", "Kursywa (Ctrl+I)")),
     ("__", UNDERLINE, Both("Underline (Ctrl+U)", "Podkreślenie (Ctrl+U)")),
@@ -186,11 +186,30 @@ fn typing(nicks: &[&str], polish: bool) -> String {
     }
 }
 
-fn tool<'a>(image: &'static [u8], size: f32, label: &'a str, active: bool, message: Message) -> Element<'a, Message> {
+pub(super) fn tool<'a>(image: &'static [u8], size: f32, label: &'a str, active: bool, message: Message) -> Element<'a, Message> {
     let image = icon(image, size, if active { colors().link } else { colors().muted });
     let background = active.then(|| INDIGO.scale_alpha(0.2));
     let button = button(container(image).center(28)).padding(0).style(flat(background, 6.0)).on_press(message);
     tooltip(button, tip_box(label), tooltip::Position::Top).into()
+}
+
+/// What the shortcuts for formatting and undoing do.
+pub(super) fn format_key(press: &KeyPress) -> Option<Compose> {
+    if !press.modifiers.command() {
+        return None;
+    }
+    let wrap = |mark| Some(Compose::Format(Format::Wrap(mark)));
+    match (press.key.to_latin(press.physical_key), press.modifiers.shift()) {
+        (Some('b'), false) => wrap("**"),
+        (Some('i'), false) => wrap("*"),
+        (Some('u'), false) => wrap("__"),
+        (Some('x'), true) => wrap("~~"),
+        (Some('h'), true) => wrap("||"),
+        (Some('e'), true) => wrap("`"),
+        (Some('z'), false) => Some(Compose::Undo),
+        (Some('z'), true) | (Some('y'), false) => Some(Compose::Redo),
+        _ => None,
+    }
 }
 
 /// The keys of the message field. `suggested` is the emoji Enter would choose; `recalls` tells whether the arrows up and
@@ -211,21 +230,12 @@ fn key_binding(press: KeyPress, suggested: Option<&'static str>, recalls: [bool;
     if modifiers.control() && modifiers.alt() {
         return press.text.as_ref()?.chars().find(|c| !c.is_control()).map(Binding::Insert);
     }
-    if modifiers.command() {
-        let wrap = |mark| custom(Compose::Format(Format::Wrap(mark)));
-        match (press.key.to_latin(press.physical_key), modifiers.shift()) {
-            (Some('b'), false) => return wrap("**"),
-            (Some('i'), false) => return wrap("*"),
-            (Some('u'), false) => return wrap("__"),
-            (Some('x'), true) => return wrap("~~"),
-            (Some('h'), true) => return wrap("||"),
-            (Some('e'), true) => return wrap("`"),
-            (Some('z'), false) => return custom(Compose::Undo),
-            (Some('z'), true) | (Some('y'), false) => return custom(Compose::Redo),
-            // Text is pasted by the field itself; the other one takes files and images.
-            (Some('v'), _) => return Some(Binding::Sequence(vec![Binding::Paste, Binding::Custom(compose(Compose::Paste))])),
-            _ => {}
-        }
+    if let Some(action) = format_key(&press) {
+        return custom(action);
+    }
+    if modifiers.command() && press.key.to_latin(press.physical_key) == Some('v') {
+        // Text is pasted by the field itself; the other one takes files and images.
+        return Some(Binding::Sequence(vec![Binding::Paste, Binding::Custom(compose(Compose::Paste))]));
     }
     match (press.key.as_ref(), suggested) {
         // Reaches the app, which closes what is open.

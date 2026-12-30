@@ -3,6 +3,7 @@ import { useAppearanceStyleStore } from "@/hooks/use-appearance-style";
 import { useAvatarStore } from "@/hooks/use-avatar-store";
 import { useBookmarkStore, type MessageBookmark } from "@/hooks/use-bookmark-store";
 import { useLanguageStore } from "@/hooks/use-language-store";
+import { useNotesStore, type GeneralNote } from "@/hooks/use-notes-store";
 import { useReactionStore, type MessageReactions } from "@/hooks/use-reaction-store";
 import { hashDataUrl } from "@/lib/avatars";
 import { formatMessageDate, getServerSelfMember, useMockStore } from "@/lib/mock-store";
@@ -109,6 +110,7 @@ export async function buildHandover(): Promise<string> {
       ),
     })),
     bookmarks: useBookmarkStore.getState().bookmarks.map(toNativeBookmark).filter(Boolean),
+    notes: useNotesStore.getState().notes,
     reactions: reactionMap(useReactionStore.getState().byChat),
     avatars: mapValues(useAvatarStore.getState().own, (avatar) => avatar.dataUrl),
     disconnected: Object.keys(state.manuallyDisconnectedServers).filter((id) => state.manuallyDisconnectedServers[id]),
@@ -235,6 +237,13 @@ export function applyChanges(changes: Json) {
     const map = mergePatch(reactionMap(useReactionStore.getState().byChat), changes.reactions);
     const lists = mapValues<Json, any>(map, (chat) => mapValues<Json, any>(chat, (message) => mapValues<Json, string[]>(message, Object.keys)));
     useReactionStore.setState({ byChat: lists });
+  }
+
+  if (isObject(changes.notes)) {
+    const old = Object.fromEntries(useNotesStore.getState().notes.map((note) => [note.id, note]));
+    // A change of a note that was removed here in the meantime does not have all its parts.
+    const notes = Object.values<GeneralNote>(mergePatch(old, changes.notes)).filter((note) => note.id);
+    useNotesStore.setState({ notes });
   }
 
   if (isObject(changes.bookmarks)) {

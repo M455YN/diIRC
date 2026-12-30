@@ -28,6 +28,7 @@ impl App {
             account_password: server.account_password.clone(),
             startup: server.startup.clone(),
             channels: session.joined().cloned().collect(),
+            log: session.log.clone(),
         });
         session.sender = None;
         session.closed = None;

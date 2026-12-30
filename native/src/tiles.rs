@@ -169,16 +169,18 @@ impl App {
         self.focus_tile(self.tiles.focused);
     }
 
+    /// The width right of the lists of servers and conversations.
+    pub fn header_width(&self) -> f32 {
+        let list = |panel, width| if self.hidden.contains(&panel) { 0.0 } else { width };
+        self.size.width - list(Panel::Servers, 72.0) - list(Panel::Channels, 240.0)
+    }
+
     /// The size of everything between the side panels. The list of users is one of them until there are several tiles.
     pub fn chat_size(&self) -> Size {
         let has_users = self.tiles.grid.len() == 1
             && self.sessions.get(self.active).is_some_and(|session| !session.model.buffers[&session.model.active].members.is_empty());
-        let panel = |panel, width, shown: bool| if shown && !self.hidden.contains(&panel) { width } else { 0.0 };
-        let width = self.size.width
-            - panel(Panel::Servers, 72.0, true)
-            - panel(Panel::Channels, 240.0, true)
-            - panel(Panel::Users, 240.0, has_users);
-        Size::new(width, self.size.height - HEADER)
+        let users = if has_users && !self.hidden.contains(&Panel::Users) { 240.0 } else { 0.0 };
+        Size::new(self.header_width() - users, self.size.height - HEADER)
     }
 
     /// The tile and its part under a point of the window, and what a conversation dropped there would take.

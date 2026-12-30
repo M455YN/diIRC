@@ -155,7 +155,7 @@ pub fn is_taken(name: &str) -> bool {
 }
 
 /// Commands of Luna itself, offered after those of the server.
-const OWN: [(&str, &str, &str); 14] = [
+const OWN: [(&str, &str, &str); 15] = [
     ("me", "Sends an action message: /me [text]", "Wysyła wiadomość w formie akcji: /me [tekst]"),
     ("join", "Joins a channel: /join #channel [password]", "Dołącza do kanału: /join #kanał [hasło]"),
     ("query", "Opens a private message conversation: /query [nickname] [message]", "Otwiera rozmowę prywatną: /query [nick] [wiadomość]"),
@@ -193,6 +193,7 @@ const OWN: [(&str, &str, &str); 14] = [
         "Stops ignoring a user or mask: /unignore <nick|nick!user@host>",
         "Przestaje ignorować użytkownika lub maskę: /unignore <nick|nick!user@host>",
     ),
+    ("rawlog", "Shows the raw IRC traffic of this server: /rawlog", "Pokazuje surowy ruch IRC tego serwera: /rawlog"),
     ("list", "Shows the server's channel list: /list", "Pokazuje listę kanałów serwera: /list"),
 ];
 

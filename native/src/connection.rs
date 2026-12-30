@@ -4,9 +4,9 @@ use std::time::Duration;
 
 use futures::{channel::mpsc, SinkExt, Stream, StreamExt};
 use irc::client::prelude::{Client, Command, Config, Response};
-use irc::client::Sender;
 
 use crate::negotiation::{self, Account, Negotiation};
+use crate::raw_log::RawLog;
 
 /// The longest `/wait` before the channels are joined.
 const MAX_WAIT: f32 = 30.0;
@@ -32,6 +32,40 @@ pub struct Settings {
     /// Commands run before the channels are joined, one per line.
     pub startup: String,
     pub channels: Vec<String>,
+    pub log: RawLog,
+}
+
+/// Sends to a server and keeps what was sent in the raw log.
+#[derive(Debug, Clone)]
+pub struct Sender {
+    inner: irc::client::Sender,
+    log: RawLog,
+}
+
+impl Sender {
+    pub fn send(&self, message: impl Into<irc::proto::Message>) -> irc::error::Result<()> {
+        let message = message.into();
+        let line = message.to_string();
+        self.inner.send(message)?;
+        self.log.add(true, &line);
+        Ok(())
+    }
+
+    pub fn send_privmsg(&self, target: &str, text: &str) -> irc::error::Result<()> {
+        text.split("\r\n").try_for_each(|line| self.send(Command::PRIVMSG(target.into(), line.into())))
+    }
+
+    pub fn send_join(&self, channel: &str) -> irc::error::Result<()> {
+        self.send(Command::JOIN(channel.into(), None, None))
+    }
+
+    pub fn send_part(&self, channel: &str) -> irc::error::Result<()> {
+        self.send(Command::PART(channel.into(), None))
+    }
+
+    pub fn send_quit(&self, reason: &str) -> irc::error::Result<()> {
+        self.send(Command::QUIT(Some(reason.into())))
+    }
 }
 
 /// The most events handled before the window is painted again.
@@ -91,30 +125,32 @@ async fn run(settings: Settings, output: &mut mpsc::Sender<Event>) -> irc::error
         ..Config::default()
     })
     .await?;
+    let sender = Sender { inner: client.sender(), log: settings.log.clone() };
     // `Client::identify` ends the negotiation at once, which leaves no time to log in.
-    client.send(negotiation::start())?;
+    sender.send(negotiation::start())?;
     if !password.is_empty() {
-        client.send(Command::PASS(password))?;
+        sender.send(Command::PASS(password))?;
     }
-    client.send(Command::NICK(nick))?;
-    client.send(user)?;
+    sender.send(Command::NICK(nick))?;
+    sender.send(user)?;
     let mut negotiation = Negotiation::new(account);
-    let _ = output.send(Event::Ready(client.sender())).await;
+    let _ = output.send(Event::Ready(sender.clone())).await;
 
     let mut stream = client.stream()?;
     let mut channels = Some(settings.channels);
     while let Some(message) = stream.next().await {
         let message = message?;
+        settings.log.add(false, &message.to_string());
         let next = negotiation.answer(&message.command);
         for command in next.send {
-            client.send(command)?;
+            sender.send(command)?;
         }
         if let Some(problem) = next.problem {
             let _ = output.send(Event::NoLogin(problem)).await;
         }
         if let Some(channels) = channels.take_if(|_| matches!(message.command, Command::Response(Response::RPL_WELCOME, _))) {
             // On its own, so that waiting does not hold up what the server sends.
-            tokio::spawn(start(client.sender(), settings.startup.clone(), channels));
+            tokio::spawn(start(sender.clone(), settings.startup.clone(), channels));
         }
         if output.send(Event::Received(Box::new(message))).await.is_err() {
             break;
@@ -137,7 +173,7 @@ async fn start(sender: Sender, startup: String, channels: Vec<String>) {
         }
     }
     for channel in channels {
-        let _ = sender.send_join(channel);
+        let _ = sender.send_join(&channel);
     }
 }
 

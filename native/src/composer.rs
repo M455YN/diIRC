@@ -136,9 +136,14 @@ impl Composer {
     /// Empties the field after its text was sent.
     pub fn clear_text(&mut self) {
         self.content = Content::new();
+        self.forget_changes();
+        self.popup = None;
+    }
+
+    /// What is written now becomes the oldest that undoing leads to.
+    pub fn forget_changes(&mut self) {
         self.undo.clear();
         self.redo.clear();
-        self.popup = None;
     }
 
     /// Keeps the text from before a change.
@@ -154,7 +159,7 @@ impl Composer {
     }
 
     /// Changes the text, unless it gets longer than fits into a message.
-    fn change(&mut self, (text, selected): Edited, room: usize) {
+    pub fn change(&mut self, (text, selected): Edited, room: usize) {
         if message_len(&text) > room && text.len() > self.text().len() {
             return self.fail(t("The message would be too long", "Przekroczono limit długości wiadomości"));
         }
@@ -162,11 +167,10 @@ impl Composer {
         self.set((text, selected));
     }
 
-    fn act(&mut self, action: Action, room: usize) {
+    /// `clean` changes a text before it is pasted.
+    pub fn act(&mut self, action: Action, room: usize, clean: fn(&str) -> String) {
         let action = match action {
-            Action::Edit(Edit::Paste(text)) => {
-                Action::Edit(Edit::Paste(Arc::new(markdown::dedent(&text.replace("\r\n", "\n").replace('\r', "\n")))))
-            }
+            Action::Edit(Edit::Paste(text)) => Action::Edit(Edit::Paste(Arc::new(clean(&text.replace("\r\n", "\n").replace('\r', "\n"))))),
             action => action,
         };
         if !action.is_edit() {
@@ -187,7 +191,7 @@ impl Composer {
     }
 
     /// Goes back to the text before the last change, or forward again.
-    fn step(&mut self, back: bool) {
+    pub fn step(&mut self, back: bool) {
         let from = if back { &mut self.undo } else { &mut self.redo };
         if let Some(edited) = from.pop() {
             let now = (self.text(), self.selected());
@@ -311,7 +315,7 @@ impl App {
                 if matches!(action, Action::Click(_)) {
                     composer.popup = None;
                 }
-                composer.act(action, room);
+                composer.act(action, room, markdown::dedent);
                 return Task::none();
             }
             Compose::Format(format) => {
@@ -482,7 +486,7 @@ mod tests {
     }
 
     fn paste(composer: &mut Composer, text: &str, room: usize) {
-        composer.act(Action::Edit(Edit::Paste(Arc::new(text.to_string()))), room);
+        composer.act(Action::Edit(Edit::Paste(Arc::new(text.to_string()))), room, markdown::dedent);
     }
 
     #[test]
@@ -522,7 +526,7 @@ mod tests {
         composer.set(("ab\nżó".into(), 5..7));
         composer.change(markdown::apply(Format::Wrap("**"), &composer.text(), composer.selected()), 400);
         assert_eq!((composer.text().as_str(), composer.selected()), ("ab\nż**ó**", 7..9));
-        composer.act(Action::Edit(Edit::Insert('x')), 400);
+        composer.act(Action::Edit(Edit::Insert('x')), 400, markdown::dedent);
         assert_eq!(composer.text(), "ab\nż**x**");
         composer.step(true);
         assert_eq!((composer.text().as_str(), composer.selected()), ("ab\nż**ó**", 7..9));
@@ -540,11 +544,11 @@ mod tests {
         let mut composer = Composer::default();
         paste(&mut composer, "  a\r\n    b", 9);
         assert_eq!(composer.text(), "a\n  b");
-        composer.act(Action::Edit(Edit::Enter), 7);
+        composer.act(Action::Edit(Edit::Enter), 7, markdown::dedent);
         assert!(composer.text() == "a\n  b" && composer.error.is_none(), "typing just stops");
         paste(&mut composer, "abc", 7);
         assert!(composer.text() == "a\n  b" && composer.error.is_some());
-        composer.act(Action::Edit(Edit::Backspace), 2);
+        composer.act(Action::Edit(Edit::Backspace), 2, markdown::dedent);
         assert_eq!(composer.text(), "a\n  ", "a text that is too long can get shorter");
     }
 
@@ -554,7 +558,7 @@ mod tests {
         paste(&mut composer, "ala :smil", 400);
         assert_eq!((composer.suggestions().0, composer.suggestions().1[0].id), (4, "smiley"));
         assert!(composer.close() && composer.suggestion().is_none() && !composer.close());
-        composer.act(Action::Edit(Edit::Insert('e')), 400);
+        composer.act(Action::Edit(Edit::Insert('e')), 400, markdown::dedent);
         assert!(composer.suggestion().is_some());
     }
 }

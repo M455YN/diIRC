@@ -10,10 +10,12 @@ mod form;
 mod markdown;
 mod message;
 mod message_menu;
+mod notes;
 mod palette;
 mod person;
 mod preview;
 mod quick;
+mod raw_log;
 mod search;
 mod settings;
 mod widgets;
@@ -49,9 +51,10 @@ use crate::link::{self, split_links};
 use crate::media::{self, file_name, Content, Kind, Media, Page, Picture, State, Tweet, AVATAR, VIDEO};
 use crate::model::{is_channel, Buffer, Line, SERVER};
 use crate::motion::{self, button, Paint, Shown};
+use crate::on_hover::on_hover;
 use crate::picture::Show;
 use crate::reactions;
-use crate::repaint::{as_log, as_one_area};
+use crate::repaint::{as_log, as_one_area, as_rows, unseen};
 use crate::reply::{self, Reply};
 use crate::servers::{Client, Colors, Motd, Names, Status};
 use crate::tiles;
@@ -178,12 +181,14 @@ icons! {
     QUOTE = "quote";
     RADIO = "radio";
     SCROLL = "scroll-text";
+    TERMINAL = "terminal";
     TILES = "layout-grid";
     SEARCH = "search";
     SERVERS = "server";
     SETTINGS = "settings";
     SMILE = "smile";
     SPARKLES = "sparkles";
+    STICKY_NOTE = "sticky-note";
     STRIKE = "strikethrough";
     TRASH = "trash";
     UNDERLINE = "underline";
@@ -302,7 +307,16 @@ pub fn theme(_: &App) -> Theme {
 }
 
 impl App {
+    /// A minimized window is not built, which would be most of the work for a new message.
     pub fn view(&self) -> Element<'_, Message> {
+        if !self.minimized {
+            return stack![self.window()].into();
+        }
+        // It has a size again before the app is told, and must not be empty then.
+        responsive(|size| if size.width > 0.0 { self.window() } else { unseen() }).into()
+    }
+
+    fn window(&self) -> Element<'_, Message> {
         let shown = |panel| !self.hidden.contains(&panel);
         let session = self.sessions.get(self.active);
         let mut content = row![];
@@ -359,6 +373,9 @@ impl App {
             } else if let Some(link) = &self.link {
                 layers = layers.push(dialog(link.view(), true));
             }
+        } else if let Some(window) = &self.notes.window {
+            layers = layers.push(sheet(notes::view(&self.notes, window, &self.client, &self.revealed), true));
+            layers = layers.push(self.link.as_ref().map(|link| dialog(link.view(), true)));
         } else if let Some(window) = &self.changelog {
             layers = layers.push(sheet(changelog::view(window, &self.client, &self.media, &self.revealed), true));
             if let Some(link) = &self.link {
@@ -376,6 +393,8 @@ impl App {
             layers = layers.push(dialog(self.alert_settings(scope), true));
         } else if let Some(viewer) = &self.viewer {
             layers = layers.push(viewer.view());
+        } else if let Some(session) = session.filter(|_| self.shows_raw_log) {
+            layers = layers.push(sheet(raw_log::view(session), true));
         } else if self.shows_bookmarks {
             layers = layers.push(dialog(self.bookmark_list(), true));
         } else if let Some(whois) = session.and_then(|session| session.model.whois.as_ref()).filter(|_| self.whois) {
@@ -694,12 +713,17 @@ impl App {
             Status::Never => false,
         };
         header = header.push(shows_status.then(|| status(session)));
+        let notes = button(icon(STICKY_NOTE, 20.0, colors().muted)).padding(6).style(flat(None, 8.0));
+        let notes = notes.on_press(Message::Notes(crate::notes::Do::Open));
+        header = header.push(tooltip(notes, tip_box(t("Notes", "Notatki")), tooltip::Position::Bottom));
         let bookmarks = button(icon(BOOKMARK, 20.0, colors().muted)).padding(6).style(flat(None, 8.0)).on_press(Message::Bookmarks);
         header = header.push(tooltip(bookmarks, tip_box(t("Bookmarks", "Zakładki")), tooltip::Position::Bottom));
         let label = text(t("Release notes", "Zmiany wersji")).size(12).font(SEMIBOLD).color(Color::WHITE).wrapping(text::Wrapping::None);
-        let changes = button(row![icon(HISTORY, 14.0, Color::WHITE), label].spacing(6).align_y(Center)).padding([6, 10]);
-        header =
-            header.push(changes.style(filled(color!(0x059669), Color::WHITE)).on_press(Message::Changelog(crate::changelog::Do::Load)));
+        // In a narrow window the label would push the last buttons out.
+        let label = (self.header_width() >= 700.0).then_some(label);
+        let changes = button(row![icon(HISTORY, 14.0, Color::WHITE)].push(label).spacing(6).align_y(Center)).padding([6, 10]);
+        let changes = changes.style(filled(color!(0x059669), Color::WHITE)).on_press(Message::Changelog(crate::changelog::Do::Load));
+        header = header.push(tooltip(changes, tip_box(t("Release notes", "Zmiany wersji")), tooltip::Position::Bottom));
         if key != SERVER {
             let bell = icon(if is_channel(key) && self.is_muted(key) { BELL_OFF } else { BELL }, 20.0, colors().muted);
             let scope = Scope::Chat(session.server.id.clone(), buffer.name.clone());
@@ -1308,6 +1332,7 @@ fn server_menu(session: &Session) -> Element<'_, Message> {
         ),
         entry(t("Join channel", "Dołącz do kanału"), PLUS, colors().muted, join),
         entry(t("Channel list", "Lista kanałów"), LIST, colors().muted, session.sender.is_some().then_some(Message::Channel(Do::List))),
+        entry(t("Raw IRC traffic", "Surowy ruch IRC"), TERMINAL, colors().muted, Some(Message::RawLog(crate::raw_log::Do::Open))),
         connection,
         entry(t("Remove server", "Usuń serwer"), TRASH, ROSE, Some(Message::Remove)),
     ])

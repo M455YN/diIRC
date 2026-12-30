@@ -183,40 +183,44 @@ pub fn message<'a>(line: &'a Line, number: i64, name: Option<&'a str>, continued
         base = base.id(FOUND_ID);
     }
     let base = stack![base].push(mark.map(|color| bar(3, Fill, color, border::radius(0))));
-    let time = (continued && !look.client.compact).then(|| {
-        let time = label(short_time(line), 10.0, Font::MONOSPACE, colors().faint);
-        let time = container(time).center_x(40);
-        if has_previews {
-            time.padding(padding::top(2))
+    let (forwards, reacts, is_marked) = (look.client.forward, look.can_react, look.bookmarks.iter().any(|mark| mark.is(line)));
+    let (shows_time, has_actions) = (continued && !look.client.compact, look.can_reply && !line.deleted);
+    on_hover(base, move || {
+        let time = shows_time.then(|| {
+            let time = label(short_time(line), 10.0, Font::MONOSPACE, colors().faint);
+            let time = container(time).center_x(40);
+            if has_previews {
+                time.padding(padding::top(2))
+            } else {
+                time.center_y(Fill)
+            }
+        });
+        // Painted above the row, so it has to stay almost transparent.
+        let above = container(time).padding(padding::left(19)).width(Fill).height(Fill);
+        let above = above.style(|_| container::background(colors().overlay));
+        if has_actions {
+            stack![above, actions(number, reacts, is_marked, forwards)].into()
         } else {
-            time.center_y(Fill)
+            above.into()
         }
-    });
-    // Painted above the row, so it has to stay almost transparent.
-    let above = container(time).padding(padding::left(19)).width(Fill).height(Fill).style(|_| container::background(colors().overlay));
-    if !look.can_reply || line.deleted {
-        return hover(base, above);
-    }
-    let answer = button(icon(REPLY, 14.0, colors().body)).padding(3).style(flat(Some(colors().solid), 4.0));
-    let answer = answer.on_press(Message::Compose(Compose::Reply(Some(number))));
-    let answer = tooltip(answer, tip_box(t("Reply", "Odpowiedz")), tooltip::Position::Left);
-    let forward = look.client.forward.then(|| {
-        let forward = button(icon(FORWARD, 14.0, colors().body)).padding(3).style(flat(Some(colors().solid), 4.0));
-        let forward = forward.on_press(Message::Feature(features::Do::Forward(number)));
-        tooltip(forward, tip_box(t("Forward to channel", "Przekaż na kanał")), tooltip::Position::Left)
-    });
-    let (image, color, label) = message_menu::bookmark_look(look.bookmarks.iter().any(|mark| mark.is(line)));
-    let mark = button(icon(image, 14.0, color)).padding(3).style(flat(Some(colors().solid), 4.0)).on_press(Message::Bookmark(number));
-    let mark = tooltip(mark, tip_box(label), tooltip::Position::Left);
-    let react = look.can_react.then(|| {
-        let react = button(icon(SMILE, 14.0, colors().body)).padding(3).style(flat(Some(colors().solid), 4.0));
-        let react = react.on_press(Message::Feature(crate::features::Do::Reactions(number)));
-        tooltip(react, tip_box(t("Add reaction", "Dodaj reakcję")), tooltip::Position::Left)
-    });
-    hover(
-        base,
-        stack![above, container(row![].push(react).push(mark).push(forward).push(answer).spacing(4)).align_right(Fill).padding([1, 19])],
-    )
+    })
+}
+
+/// The buttons on the message under the pointer.
+fn actions<'a>(number: i64, reacts: bool, is_marked: bool, forwards: bool) -> Element<'a, Message> {
+    let act = |image, color, about, action| {
+        let button = button(icon(image, 14.0, color)).padding(3).style(flat(Some(colors().solid), 4.0)).on_press(action);
+        tooltip(button, tip_box(about), tooltip::Position::Left)
+    };
+    let body = colors().body;
+    let react = Message::Feature(features::Do::Reactions(number));
+    let react = reacts.then(|| act(SMILE, body, t("Add reaction", "Dodaj reakcję"), react));
+    let (image, color, about) = message_menu::bookmark_look(is_marked);
+    let mark = act(image, color, about, Message::Bookmark(number));
+    let forward = Message::Feature(features::Do::Forward(number));
+    let forward = forwards.then(|| act(FORWARD, body, t("Forward to channel", "Przekaż na kanał"), forward));
+    let answer = act(REPLY, body, t("Reply", "Odpowiedz"), Message::Compose(Compose::Reply(Some(number))));
+    container(row![].push(react).push(mark).push(forward).push(answer).spacing(4)).align_right(Fill).padding([1, 19]).into()
 }
 
 /// The reactions below a message. Clicking one adds ours or takes it back.

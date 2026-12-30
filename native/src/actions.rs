@@ -191,6 +191,8 @@ impl App {
             Message::Bookmark(number) => return self.toggle_bookmark(number),
             Message::Bookmarks => self.shows_bookmarks = true,
             Message::Search(action) => return self.search(action),
+            Message::RawLog(action) => return self.change_raw_log(action),
+            Message::Notes(action) => return self.change_notes(action),
             Message::Changelog(action) => return self.change_changelog(action),
             Message::RemoveBookmark(index) => {
                 if index < self.bookmarks.len() {
@@ -235,6 +237,7 @@ impl App {
                 }
             }
             Message::Installed(Ok(())) => {
+                self.notes.save(&self.dir);
                 self.set_client(Client { channel_switched: false, ..self.client.clone() });
                 return iced::exit();
             }
@@ -286,7 +289,13 @@ impl App {
                 self.error = Some(format!("{}: {error}", t("Notification not shown", "Nie pokazano powiadomienia")));
             }
             Message::Focus(focused) => return self.focus_changed(focused),
-            Message::Resized(size) => self.size = size,
+            // Windows gives a minimized window no size.
+            Message::Resized(size) => {
+                self.minimized = size.width == 0.0;
+                if !self.minimized {
+                    self.size = size;
+                }
+            }
             Message::TrustLink(trust) => {
                 if let Some(link) = &mut self.link {
                     link.trust = trust;
@@ -351,6 +360,8 @@ impl App {
             || self.features.is_some()
             || self.forward.is_some()
             || self.shows_bookmarks
+            || self.notes.window.is_some()
+            || self.shows_raw_log
             || self.changelog.is_some();
         if !above_motd && self.close_motd() {
             return Task::none();
@@ -364,9 +375,11 @@ impl App {
                 self.settings = None;
             }
         }
-        // A link or an image opened from the notes closes first.
+        // A link or an image opened from there closes first.
         if self.link.is_none() && self.viewer.is_none() {
             self.changelog = None;
+            self.notes.window = None;
+            self.notes.save(&self.dir);
         }
         self.prompt = None;
         self.channel = None;
@@ -377,6 +390,7 @@ impl App {
         self.features = None;
         self.forward = None;
         self.shows_bookmarks = false;
+        self.shows_raw_log = false;
         self.offer = self.offer.take().filter(|offer| offer.installing);
         Task::none()
     }
@@ -565,7 +579,8 @@ impl App {
             return Task::none();
         };
         let raise = window::latest().and_then(|id| Task::batch([window::minimize(id, false), window::gain_focus(id)]));
-        Task::batch([raise, self.update(Message::Open(index, chat))])
+        // Only a window that is shown again can be scrolled.
+        raise.chain(self.update(Message::Open(index, chat)))
     }
 
     fn focus_changed(&mut self, focused: bool) -> Task<Message> {

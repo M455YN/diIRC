@@ -56,6 +56,10 @@ impl App {
             if !is_custom && self.extensions.run(name, args, chat) {
                 return true;
             }
+            if !is_custom && name == "rawlog" {
+                self.shows_raw_log = true;
+                return true;
+            }
             if !is_custom
                 && name == "list"
                 && args.trim().is_empty()

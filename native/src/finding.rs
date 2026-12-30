@@ -36,6 +36,7 @@ impl App {
             action(view::t("Settings", "Ustawienia"), Message::Settings),
             action(view::t("Bookmarks", "Zakładki"), Message::Bookmarks),
             action(view::t("Server settings", "Ustawienia serwera"), Message::EditServer),
+            action(view::t("Raw IRC traffic", "Surowy ruch IRC"), Message::RawLog(crate::raw_log::Do::Open)),
         ];
         if session.sender.is_some() {
             actions.push(action(view::t("Join channel", "Dołącz do kanału"), Message::Prompt(true)));

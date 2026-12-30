@@ -15,6 +15,7 @@ use serde_json::{json, Map, Value};
 use crate::alerts::{Alerts, Scope};
 use crate::bookmarks::{self, Bookmark};
 use crate::model::{is_channel, SERVER};
+use crate::notes::{self, Note};
 use crate::reactions::Reactions;
 use crate::servers::{self, Server};
 use crate::transfer::{self, Export, Import};
@@ -159,6 +160,19 @@ fn apply(root: &Path, import: &Import) -> io::Result<BTreeSet<String>> {
     list.splice(0..0, own);
     bookmarks::save(&dir, &list)?;
 
+    // Missing when it comes from a version that does not hand them over.
+    if let Some(theirs) = personal["notes"].as_array() {
+        let mut list: Vec<Note> = theirs.iter().filter_map(|one| serde_json::from_value(one.clone()).ok()).collect();
+        for own in notes::load(&dir).0 {
+            match list.iter_mut().find(|note| note.id == own.id) {
+                Some(note) if note.updated < own.updated => *note = own,
+                None if base["notes"].get(&own.id).is_none() => list.push(own),
+                _ => {}
+            }
+        }
+        notes::save(&dir, &list)?;
+    }
+
     let read = |file: &str| std::fs::read_to_string(dir.join(file)).ok().and_then(|json| serde_json::from_str(&json).ok());
     let mine = read(reactions::FILE).and_then(|file| serde_json::from_value::<Reactions>(file).ok()).unwrap_or_default().to_map();
     let mut all = personal["reactions"].clone();
@@ -273,11 +287,14 @@ impl App {
         settings["highlightWords"] = self.client.words.clone().into();
         settings["ignoredUsers"] = self.client.ignored.clone().into();
         let bookmarks: Map<_, _> = self.bookmarks.iter().filter_map(|one| Some((one.key(), serde_json::to_value(one).ok()?))).collect();
+        let notes: Map<_, _> =
+            self.notes.list.iter().filter_map(|note| Some((note.id.clone(), serde_json::to_value(note).ok()?))).collect();
         json!({
             "settings": settings,
             "extraStorage": export["extraStorage"],
             "servers": all,
             "bookmarks": bookmarks,
+            "notes": notes,
             "reactions": self.shared.reactions.to_map(),
         })
     }
@@ -295,6 +312,7 @@ impl App {
     /// Leaves for the Tauri client what changed here. Without `always` only when it was here before.
     pub fn hand_over(&mut self, always: bool) -> io::Result<()> {
         self.shared.save(&self.dir);
+        self.notes.save(&self.dir);
         let shared = self.shared_dir();
         let mut state = State::load(&self.dir, &shared);
         let new = self.snapshot();
@@ -396,11 +414,16 @@ mod tests {
         write(shared.join("logs/t1/ala.log"), "[2026-12-29 10:00:03] <me> z tauri\n");
         write(native.join(bookmarks::FILE), r##"[{"server":"n1","chat":"#a","nick":"bob","time":"2026-12-29 09:00:00","text":"moje"}]"##);
         write(native.join(reactions::FILE), r##"{"n1|#a":[{"author":"bob","hash":31,"kinds":[["❤️",["me"]]]}]}"##);
+        write(
+            native.join(notes::FILE),
+            r#"[{"id":"a","title":"nowsza","body":"","updatedAt":9},{"id":"b","title":"moja","body":"","updatedAt":1}]"#,
+        );
         let file = r##"{"format":"luna-irc-export","version":1,"settings":{"quitMessage":"pa","trustedLinkHosts":["a.pl"]},
             "servers":[{"id":"t1","name":"h","host":"h","port":1,"password":"pw","nicknames":["me"],"imageUrl":"https://example.org/a.png","channels":[{"name":"#a"},{"name":"#k","key":"tajne"}]},
                        {"id":"t2","name":"cichy","host":"127.0.0.1","port":9,"nicknames":["me"],"channels":[]}],
             "personal":{"ignoredUsers":["troll"],"highlightWords":["luna"],"private":{"t1":["Ala"]},"disconnected":["t1","t2"],
                 "chatRules":{"t1":{"#a":{"sound":"disabled"},"ala":{"popup":"disabled"}}},"avatars":{"t1":"data:image/png;base64,AA=="},
+                "notes":[{"id":"a","title":"starsza","body":"","updatedAt":3},{"id":"c","title":"ich","body":"x","updatedAt":2}],
                 "bookmarks":[{"server":"t1","chat":"#a","nick":"bob","time":"2026-12-29 08:00:00","text":"ich"}],
                 "reactions":{"t1|#a":{"bob|1f":{"👍":{"ala":true}}}}}}"##;
         write(shared.join(TO_NATIVE), file);
@@ -427,6 +450,8 @@ mod tests {
             app.bookmarks.iter().map(|one| (one.server.as_str(), one.text.as_str())).collect::<Vec<_>>(),
             [("t1", "moje"), ("t1", "ich")]
         );
+        let titles = |app: &App| app.notes.list.iter().map(|note| note.title.clone()).collect::<Vec<_>>();
+        assert_eq!(titles(&app), ["nowsza", "ich", "moja"]);
         assert_eq!(app.shared.reactions.to_map(), json!({ "t1|#a": { "bob|1f": { "👍": { "ala": true }, "❤️": { "me": true } } } }));
 
         // Nothing changed here, so the other client is told nothing: also not that it has no picture of the server.
@@ -437,6 +462,10 @@ mod tests {
         react(&mut app, "❤️", false);
         app.bookmarks.retain(|one| one.text != "ich");
         app.save_bookmarks();
+        for action in [notes::Do::Choose("b".into()), notes::Do::Delete, notes::Do::Choose("c".into()), notes::Do::Title("inny".into())] {
+            let _ = app.update(Message::Notes(action));
+        }
+        let changed = app.notes.list[0].updated;
         app.sessions[0].model.sent("Bob", "hej");
         app.sessions[0].model.close("ala");
         let _ = app.update(Message::Client(servers::Client { quit: "cześć".into(), ..app.client.clone() }.into()));
@@ -446,6 +475,7 @@ mod tests {
             "settings": { "quitMessage": "cześć" },
             "servers": { "t1": { "private": { "Ala": null, "Bob": true } } },
             "bookmarks": { "t1|#a|2026-12-29 08:00:00|bob": null },
+            "notes": { "b": null, "c": { "title": "inny", "updatedAt": changed } },
             "reactions": { "t1|#a": { "bob|1f": { "🎉": { "me": true }, "❤️": null } } },
         });
         assert_eq!(changes(&root), expected);

@@ -10,7 +10,7 @@
 # Wersja natywna
 
 ## Nowości
-- Wygląda prawie jak wersja Tauri i ma większość jej funkcji: odpowiedzi, reakcje, zakładki, załączniki, podglądy linków, powiadomienia, rozszerzenia.
+- Wygląda prawie jak wersja Tauri i ma większość jej funkcji: odpowiedzi, reakcje, zakładki, notatki, załączniki, podglądy linków, powiadomienia, rozszerzenia.
   ![Kanał z obrazkiem, reakcjami i odpowiedzią](https://raw.githubusercontent.com/M455YN/diIRC/v0.3.5-20/docs/screenshots/0.3.5-20/native-chat.jpg)
 - Możesz mieć kilka rozmów obok siebie. Przeciągnij rozmowę z listy po lewej na brzeg czatu.
   ![Trzy rozmowy obok siebie](https://raw.githubusercontent.com/M455YN/diIRC/v0.3.5-20/docs/screenshots/0.3.5-20/native-tiles.jpg)
@@ -22,7 +22,6 @@
 
 ## Znane braki
 - Nie odtwarza filmów.
-- Nie ma notatek ani surowego logu.
 
 # Wersja Tauri
 

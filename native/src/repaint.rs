@@ -17,6 +17,12 @@ pub fn as_one_area<'a, Message: 'a>(content: impl Into<Element<'a, Message>>) ->
     Element::new(OneArea { content: content.into(), first: 0, on_away: None })
 }
 
+/// The same for a column with one heading and rows below it, where `first` is the number of the first row. The rows
+/// keep their state when the oldest go.
+pub fn as_rows<'a, Message: 'a>(content: impl Into<Element<'a, Message>>, first: i64) -> Element<'a, Message> {
+    Element::new(OneArea { content: content.into(), first, on_away: None })
+}
+
 /// The same for a column with one heading and rows below it, where `first` is the number of the first
 /// row. The rows below keep their state when it grows. `on_away` tells when the end goes out of sight and
 /// when it is back; a message for every step would build the whole view again each time.
@@ -106,6 +112,28 @@ impl Operation<Rectangle> for Locate {
     fn finish(&self) -> Outcome<Rectangle> {
         self.found.map_or(Outcome::None, Outcome::Some)
     }
+}
+
+/// Stands for a whole window that nobody sees. What was scrolled, written or selected in it stays for later.
+pub fn unseen<'a, Message: 'a>() -> Element<'a, Message> {
+    Element::new(Unseen)
+}
+
+struct Unseen;
+
+impl<Message> Widget<Message, Theme, Renderer> for Unseen {
+    /// Keeps the state of the real widgets. They have to be in a `stack!`, which has the same (empty) tag as this.
+    fn diff(&self, _: &mut Tree) {}
+
+    fn size(&self) -> Size<Length> {
+        Size::new(Length::Fill, Length::Fill)
+    }
+
+    fn layout(&mut self, _: &mut Tree, _: &Renderer, limits: &layout::Limits) -> layout::Node {
+        layout::Node::new(limits.max())
+    }
+
+    fn draw(&self, _: &Tree, _: &mut Renderer, _: &Theme, _: &renderer::Style, _: Layout<'_>, _: mouse::Cursor, _: &Rectangle) {}
 }
 
 /// The visible part, with a right edge that differs after each scroll by too little to change a pixel.
@@ -235,6 +263,14 @@ mod tests {
     fn the_end_is_away_only_after_a_real_scroll() {
         assert!(!is_away(false, 0.0) && !is_away(false, 60.0) && is_away(false, 61.0));
         assert!(is_away(true, 11.0) && !is_away(true, 10.0));
+    }
+
+    #[test]
+    fn an_unseen_window_keeps_its_state() {
+        let window: Element<'_, ()> = iced::widget::stack![iced::widget::text_input("", ""), "text"].into();
+        let mut tree = Tree::new(&window);
+        tree.diff(unseen::<()>());
+        assert_eq!(tree.children.len(), 2);
     }
 
     #[test]

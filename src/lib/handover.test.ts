@@ -16,6 +16,7 @@ import { applyChanges, buildHandover, joinTwins, mergePatch } from "./handover";
 import { useMockStore } from "@/lib/mock-store";
 import { importedServer } from "@/lib/settings-transfer";
 import { useBookmarkStore } from "@/hooks/use-bookmark-store";
+import { useNotesStore } from "@/hooks/use-notes-store";
 import { useReactionStore } from "@/hooks/use-reaction-store";
 
 const state = () => useMockStore.getState();
@@ -88,6 +89,15 @@ describe("handover", () => {
     // Without the native client nothing is mixed up.
     vi.mocked(invoke).mockRejectedValueOnce("not_found");
     expect(await joinTwins(changes)).toEqual(changes);
+  });
+
+  it("adds, changes and removes notes", async () => {
+    const note = (id: string, title: string) => ({ id, title, body: "tekst", updatedAt: 1 });
+    useNotesStore.setState({ notes: [note("a", "A"), note("b", "B")] });
+    applyChanges({ notes: { a: null, b: { title: "B2", updatedAt: 2 }, c: note("c", "C"), gone: { title: "x" } } });
+    const expected = [{ ...note("b", "B2"), updatedAt: 2 }, note("c", "C")];
+    expect(useNotesStore.getState().notes).toEqual(expected);
+    expect(JSON.parse(await buildHandover()).personal.notes).toEqual(expected);
   });
 
   it("adds and removes single reactions and bookmarks", async () => {

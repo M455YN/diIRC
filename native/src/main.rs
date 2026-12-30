@@ -36,10 +36,13 @@ mod message;
 mod model;
 mod motion;
 mod negotiation;
+mod notes;
+mod on_hover;
 mod online;
 mod picture;
 mod popup;
 mod quick;
+mod raw_log;
 mod reactions;
 mod repaint;
 mod reply;
@@ -63,7 +66,7 @@ use alerts::{Alert, Alerts, Channels, Rules, Scope, Tone};
 use bookmarks::Bookmark;
 use commands::Action;
 use composer::{Compose, Composer};
-use connection::{Event, Settings, Update};
+use connection::{Event, Sender, Settings, Update};
 use extensions::Extensions;
 use form::{Draft, Edit, Form};
 use history::History;
@@ -71,7 +74,6 @@ use iced::keyboard::{self, key::Named, Key};
 use iced::widget::pane_grid::Direction;
 use iced::widget::{operation, scrollable};
 use iced::{clipboard, window, Point, Rectangle, Size, Subscription, Task};
-use irc::client::Sender;
 use irc::proto::{Command, Response};
 use luna::{Luna, Shared};
 use markdown::NEWLINE;
@@ -231,6 +233,7 @@ struct App {
     scope: Option<Scope>,
     /// The size of the window.
     size: Size,
+    minimized: bool,
     /// Whether the window is in use.
     focused: bool,
     /// Whether the menu of the open server is shown.
@@ -264,6 +267,9 @@ struct App {
     bookmarks: Vec<Bookmark>,
     /// Whether the window with the bookmarks is open.
     shows_bookmarks: bool,
+    notes: notes::Notes,
+    /// Whether the window with the raw log of the open server is open.
+    shows_raw_log: bool,
     changelog: Option<changelog::Window>,
     search: Option<search::Window>,
     /// Whether the window with the answer to a WHOIS is open.
@@ -316,6 +322,7 @@ struct Session {
     /// The pictures of others by their lowercase nicks, and ours.
     faces: HashMap<String, Picture>,
     own_face: Option<Picture>,
+    log: raw_log::RawLog,
 }
 
 /// Asks before a link from the chat is opened.
@@ -361,7 +368,8 @@ impl App {
         let dir = root.join("luna-native");
         let (servers, error) = servers::load(&dir);
         let (bookmarks, bookmarks_error) = bookmarks::load(&dir);
-        let error = error.or(bookmarks_error).or(taken.error.clone());
+        let (notes, notes_error) = notes::Notes::load(&dir);
+        let error = error.or(bookmarks_error).or(notes_error).or(taken.error.clone());
         let client = servers::load_client(&dir);
         let mut app = Self {
             luna_logs: root.join(handover::SHARED).join("logs"),
@@ -386,6 +394,7 @@ impl App {
             // The window reports when it gets the focus, also at the start.
             focused: false,
             size: Size::new(1280.0, 750.0),
+            minimized: false,
             menu: false,
             hidden: HashSet::new(),
             folded: HashSet::new(),
@@ -405,6 +414,8 @@ impl App {
             message_menu: None,
             bookmarks,
             shows_bookmarks: false,
+            notes,
+            shows_raw_log: false,
             tiles: Tiles::default(),
             search: None,
             changelog: None,
@@ -542,6 +553,7 @@ impl App {
             luna: Luna::default(),
             faces: HashMap::new(),
             own_face: None,
+            log: raw_log::RawLog::default(),
         };
         session.refresh();
         session.show_faces(&self.client, &self.shared);
@@ -694,6 +706,8 @@ impl App {
             || self.viewer.is_some()
             || self.whois
             || self.shows_bookmarks
+            || self.notes.window.is_some()
+            || self.shows_raw_log
             || self.changelog.is_some()
             || self.features.is_some()
             || self.forward.is_some()

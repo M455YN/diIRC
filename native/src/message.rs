@@ -135,6 +135,8 @@ pub enum Message {
     /// Shows a message of an open server.
     GoTo(Box<Bookmark>),
     RemoveBookmark(usize),
+    Notes(notes::Do),
+    RawLog(raw_log::Do),
     Search(search::Do),
     Quick(quick::Do),
     Act(String, Act),
@@ -206,6 +208,7 @@ impl Message {
                 | Message::SystemColors(_)
                 | Message::Edit(settings::Edit::Looked(_))
                 | Message::Changelog(changelog::Do::Loaded(_) | changelog::Do::Looked(_))
+                | Message::Notes(notes::Do::Save)
                 | Message::Search(search::Do::Due(_) | search::Do::Found(..) | search::Do::More)
                 | Message::Quick(quick::Do::Due(_) | quick::Do::Found(..))
                 | Message::Channel(channels::Do::Late(..))
