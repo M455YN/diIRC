@@ -1,7 +1,7 @@
 [package]
 name = "luna-native"
 # The same as in src-tauri; the release scripts raise both.
-version = "0.3.5-19"
+version = "0.3.5-20"
 description = "Prototype of Luna IRC with a native Iced interface (no webview)"
 edition = "2021"
 license = "GPL-3.0-or-later"
