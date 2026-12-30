@@ -129,6 +129,19 @@ async fn fetch(client: &reqwest::Client, url: &str) -> Result<Value, String> {
     serde_json::from_slice(&bytes).map_err(|error| error.to_string())
 }
 
+/// The notes describe two programs: what comes first is for both, then follow parts under `# Wersja natywna` and
+/// `# Wersja Tauri`. Leaves out the part of the Tauri client, as `src/lib/release-notes.ts` leaves out ours.
+pub fn native_part(text: &str) -> String {
+    let mut is_ours = true;
+    let lines = text.lines().filter(|line| {
+        if line.starts_with("# ") {
+            is_ours = !line.to_lowercase().contains("tauri");
+        }
+        is_ours
+    });
+    lines.collect::<Vec<_>>().join("\n")
+}
+
 fn notes(version: &str, official: bool, text: &str) -> Option<Notes> {
     let version = Version::parse(version.trim().trim_start_matches(['v', 'V'])).ok()?;
     Some(Notes { version, official, parts: parts(&text.replace('\r', "")) })
@@ -136,7 +149,7 @@ fn notes(version: &str, official: bool, text: &str) -> Option<Notes> {
 
 fn from_releases(releases: &Value) -> Vec<Notes> {
     let releases = releases.as_array().into_iter().flatten().filter(|release| release["draft"] != true);
-    releases.filter_map(|release| notes(release["tag_name"].as_str()?, false, release["body"].as_str().unwrap_or_default())).collect()
+    releases.filter_map(|release| notes(release["tag_name"].as_str()?, false, &native_part(release["body"].as_str().unwrap_or_default()))).collect()
 }
 
 fn from_gist(gist: &Value) -> Vec<Notes> {
@@ -192,6 +205,13 @@ mod tests {
         let expected = [("0.3.5-10", false, ""), ("0.3.5-9", false, "dziewięć"), ("0.3.4", false, "nasze"), ("0.3.0", true, "stare")];
         assert_eq!(all, expected.map(|(version, official, text)| (version.to_string(), official, parts(text))));
         assert!(from_releases(&json!({ "message": "error" })).is_empty());
+    }
+
+    #[test]
+    fn the_part_of_the_other_client_is_left_out() {
+        let text = "# Luna IRC v1\r\n- both\r\n# Wersja Tauri\r\n## Nowości\r\n- theirs\r\n# Wersja natywna\r\n- ours\r\n";
+        assert_eq!(native_part(text), "# Luna IRC v1\n- both\n# Wersja natywna\n- ours");
+        assert_eq!(native_part("- feat: Tauri\n## Tauri\n- x"), "- feat: Tauri\n## Tauri\n- x");
     }
 
     #[test]

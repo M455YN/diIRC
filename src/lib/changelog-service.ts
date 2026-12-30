@@ -2,6 +2,7 @@ import i18n from "@/lib/i18n";
 import { useState, useEffect } from "react";
 import tauriConfig from "../../src-tauri/tauri.conf.json";
 import { useMockStore } from "@/lib/mock-store";
+import { tauriNotes } from "@/lib/release-notes";
 import {
   BUILD_UPDATE_CHANNEL,
   UPDATE_CHANNELS,
@@ -131,7 +132,7 @@ const fetchReleaseNotes = async (repo: string, channel: UpdateChannelId): Promis
       version = asset ? /_(\d+\.\d+\.\d+(?:-\d+)?)_/.exec(asset.name)?.[1] ?? null : null;
     }
     if (!version) continue;
-    entries.push(toEntry(version, release.tag_name, release.body || "", channel));
+    entries.push(toEntry(version, release.tag_name, tauriNotes(release.body || ""), channel));
   }
   return entries;
 };

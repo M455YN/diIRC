@@ -128,8 +128,8 @@ async fn find(client: &Client, source: Source, current: &Version, any: bool) -> 
     let signature = get(client, &format!("{}.sig", source.file(&version, &name))).await.map_err(failed)?.ok_or_else(missing)?;
     let signature = String::from_utf8(signature).map_err(|error| failed(error.to_string()))?;
     // Without the marks of Markdown.
-    let notes = manifest["notes"].as_str().unwrap_or_default().replace("**", "");
-    let notes: Vec<_> = notes.lines().map(|line| line.trim_start_matches('#').trim_end()).collect();
+    let notes = crate::changelog::native_part(manifest["notes"].as_str().unwrap_or_default()).replace("**", "");
+    let notes: Vec<_> = notes.lines().map(|line| if line.starts_with('#') { line.trim_start_matches('#').trim() } else { line.trim_end() }).collect();
     Ok(Some(Release { version, notes: notes.join("\n").trim().to_string(), signature, source }))
 }
 
@@ -265,7 +265,7 @@ mod tests {
                 let length = stream.read(&mut request).unwrap_or_default();
                 let request = String::from_utf8_lossy(&request[..length]).into_owned();
                 let (status, body) = match request.split(' ').nth(1).unwrap_or_default() {
-                    "/latest/download/latest.json" => ("200 OK", r##"{"version":"0.3.5-20","notes":"# Luna\r\n- **Nowe**\r\n"}"##),
+                    "/latest/download/latest.json" => ("200 OK", r##"{"version":"0.3.5-20","notes":"# Luna\r\n## Nowości\r\n- **Nowe**\r\n# Wersja Tauri\r\n- x"}"##),
                     path if path.starts_with("/download/v0.3.5-20/luna-native_0.3.5-20_") && path.ends_with(".sig") => ("200 OK", SIGNATURE),
                     path if path.starts_with("/download/v0.3.5-20/luna-native_0.3.5-20_") => ("200 OK", "new program"),
                     _ => ("404 Not Found", ""),
@@ -280,7 +280,7 @@ mod tests {
             runtime.block_on(find(&client, source, &Version::parse(current).unwrap(), false))
         };
         let release = look(&releases, "0.3.5-19").unwrap().unwrap();
-        assert_eq!((release.version.to_string().as_str(), release.notes.as_str()), ("0.3.5-20", "Luna\n- Nowe"));
+        assert_eq!((release.version.to_string().as_str(), release.notes.as_str()), ("0.3.5-20", "Luna\nNowości\n- Nowe"));
         assert!(look(&releases, "0.3.5-9").unwrap().is_some(), "20 is more than 9");
         for current in ["0.3.5-20", "0.3.5", "0.4.0-1"] {
             assert!(look(&releases, current).unwrap().is_none(), "{current}");

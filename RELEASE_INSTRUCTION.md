@@ -125,6 +125,11 @@ Skipahead versions are numeric prereleases of the **next** official version: `0.
 In semver `0.3.5-N < 0.3.5`, so once the official `0.3.5` ships, users on the official channel get it as a normal update.
 The prerelease part must be numeric (MSI requirement), so `0.3.5-skipahead.1` is not allowed.
 
+### Release notes for both clients
+`RELEASE_NOTES_v<version>.md` becomes the text of the release. What comes first is for everybody; then follow
+`# Wersja natywna` and `# Wersja Tauri`. Each client shows the common part and its own. Without these headings
+both show everything, and without the file the release lists the commits.
+
 ```bash
 powershell -File scripts/release-skipahead.ps1 0.3.5-2   # or VS Code task "Release: skipahead"
 ```

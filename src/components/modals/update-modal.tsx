@@ -23,11 +23,12 @@ import {
   openGitHubReleases, 
   UpdateProgress 
 } from "@/lib/update-service";
+import { tauriNotes } from "@/lib/release-notes";
 import { Update } from "@tauri-apps/plugin-updater";
 
 /** The release notes as plain text for the small box below: images (markdown or <img>) are left out, not shown as code. */
 const notesText = (body: string) =>
-  body
+  tauriNotes(body)
     .replace(/!\[[^\]]*\]\([^)]*\)|<img\b[^>]*>/gi, "")
     .replace(/^[ \t]+$/gm, "")
     .replace(/\n{3,}/g, "\n\n")
