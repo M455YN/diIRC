@@ -16,11 +16,12 @@
   ![Trzy rozmowy obok siebie](https://raw.githubusercontent.com/M455YN/diIRC/v0.3.5-20/docs/screenshots/0.3.5-20/native-tiles.jpg)
 - Ctrl+K szuka też w treści wiadomości, także starszych.
   ![Wyniki wyszukiwania słowa „spotkanie”](https://raw.githubusercontent.com/M455YN/diIRC/v0.3.5-20/docs/screenshots/0.3.5-20/native-quick-search.jpg)
+- Animowane GIF-y, WebP i awatary ruszają się tylko wtedy, gdy są widoczne i okno Luny jest aktywne.
 - Logowanie na konto przez SASL.
 - Po połączeniu pobiera wiadomości, które Cię ominęły, jeśli serwer obsługuje `chathistory`.
 
 ## Znane braki
-- Nie odtwarza filmów ani animowanych GIF-ów.
+- Nie odtwarza filmów.
 - Nie ma notatek ani surowego logu.
 
 # Wersja Tauri

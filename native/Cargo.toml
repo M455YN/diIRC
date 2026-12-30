@@ -13,6 +13,8 @@ base64 = "0.22"
 chrono = "0.4"
 dirs = "7"
 futures = "0.3"
+# Already in the tree through image; writes small animated avatars.
+gif = { version = "0.14", default-features = false, features = ["std"] }
 # Same IRC library and TLS setup as src-tauri.
 irc = { version = "1.1.0", default-features = false, features = ["tls-rust", "encoding"] }
 # Software rendering only: on the test machine 28 MB of RAM instead of 137 MB with "wgpu", and a 10x faster start.

@@ -18,6 +18,7 @@ use reqwest::header::{HeaderMap, HeaderName, HeaderValue, CONTENT_TYPE, REFERER}
 use crate::servers::Header;
 use crate::tiles::Place;
 
+use crate::film::{is_film, Film};
 use reqwest::{redirect, Client, StatusCode, Url};
 
 /// The largest preview in the chat.
@@ -127,13 +128,17 @@ pub struct Picture {
     pub size: Size,
     bytes: usize,
     packed: Option<Packed>,
+    /// Its frames, when it is an animated one.
+    pub film: Option<Arc<Film>>,
 }
 
 /// A compressed preview, some 20 times smaller, from which the picture is made again without the network.
+/// Of an animated one it is the whole file.
 #[derive(Debug, Clone)]
 pub struct Packed {
     file: Arc<[u8]>,
     size: Size,
+    pixels: (u32, u32),
     corner: f32,
 }
 
@@ -147,12 +152,16 @@ impl Packed {
             // JPEG has no transparency.
             pixels.write_to(&mut file, ImageFormat::WebP).ok()?;
         }
-        Some(Self { file: file.into_inner().into(), size, corner })
+        Some(Self { file: file.into_inner().into(), size, pixels: pixels.dimensions(), corner })
     }
 
     fn unpack(self) -> Option<Picture> {
-        let pixels = open(&self.file)?.into_rgba8();
-        Some(Picture::new(pixels, self.size, self.corner, Some(self)))
+        let mut image = open(&self.file)?;
+        let (width, height) = self.pixels;
+        if image.width() != width {
+            image = image.thumbnail_exact(width, height);
+        }
+        Some(Picture::new(image.into_rgba8(), self.size, self.corner, Some(self)))
     }
 }
 
@@ -161,7 +170,8 @@ impl Picture {
         round_corners(&mut pixels, corner);
         let (width, height) = pixels.dimensions();
         let bytes = pixels.into_raw();
-        Self { size, bytes: bytes.len(), handle: Handle::from_rgba(width, height, bytes), packed }
+        let film = packed.as_ref().filter(|packed| is_film(&packed.file)).map(|packed| Arc::new(Film::new(packed.file.clone(), packed.pixels, corner)));
+        Self { size, bytes: bytes.len(), handle: Handle::from_rgba(width, height, bytes), packed, film }
     }
 }
 
@@ -292,7 +302,7 @@ impl Media {
         let mut kept = 0;
         for (state, _) in far {
             if let State::Ready(Content::Picture(picture)) = state {
-                if picture.bytes < MIN_PACKED_BYTES {
+                if picture.bytes < MIN_PACKED_BYTES && picture.film.is_none() {
                     kept += picture.bytes;
                     if kept > MAX_KEPT_BYTES {
                         *state = State::Dropped(picture.size, None);
@@ -476,7 +486,7 @@ async fn load_with(client: &Client, headers: HeaderMap, url: String, max: Size, 
             // Larger ones are for the viewer, which forgets them.
             let packs = max == PREVIEW;
             let (max, corner) = if url.starts_with(AVATARS) { (Size::new(AVATAR, AVATAR), AVATAR / 2.0) } else { (max, CORNER) };
-            let decoded = tokio::task::spawn_blocking(move || decode(&bytes, max, scale, corner, is_thumbnail, packs)).await;
+            let decoded = tokio::task::spawn_blocking(move || decode(&bytes, max, scale, corner, is_thumbnail, packs, true)).await;
             decoded.ok().flatten().map_or(Content::Nothing, Content::Picture)
         }
         Ok(Found::Video) => Content::Video,
@@ -486,8 +496,8 @@ async fn load_with(client: &Client, headers: HeaderMap, url: String, max: Size, 
     }
 }
 
-/// shortcut: animations show their first frame; keeping all frames would need many times the memory.
-fn decode(bytes: &[u8], max: Size, scale: f32, corner: f32, is_thumbnail: bool, packs: bool) -> Option<Picture> {
+/// shortcut: animated PNGs show their first frame, let `film.rs` read them when they get common.
+fn decode(bytes: &[u8], max: Size, scale: f32, corner: f32, is_thumbnail: bool, packs: bool, plays: bool) -> Option<Picture> {
     // One at a time, because a photo needs far more memory than its preview.
     static ONE: Mutex<()> = Mutex::new(());
     let _one = ONE.lock().unwrap_or_else(|error| error.into_inner());
@@ -507,7 +517,13 @@ fn decode(bytes: &[u8], max: Size, scale: f32, corner: f32, is_thumbnail: bool, 
     }
     let pixels = image.into_rgba8();
     let corner = corner * pixels.width() as f32 / size.width;
-    let packed = if packs && pixels.len() >= MIN_PACKED_BYTES { Packed::new(&pixels, size, corner) } else { None };
+    let packed = if plays && is_film(bytes) {
+        Some(Packed { file: bytes.into(), size, pixels: pixels.dimensions(), corner })
+    } else if packs && pixels.len() >= MIN_PACKED_BYTES {
+        Packed::new(&pixels, size, corner)
+    } else {
+        None
+    };
     Some(Picture::new(pixels, size, corner, packed))
 }
 
@@ -549,7 +565,7 @@ pub fn thumbnail(bytes: &[u8]) -> Option<Picture> {
 
 /// The logo from the settings of a server, ready to be shown.
 pub fn logo(png: &str, size: f32, corner: f32) -> Option<Picture> {
-    decode(&BASE64.decode(png).ok()?, Size::new(size, size), 2.0, corner, false, false)
+    decode(&BASE64.decode(png).ok()?, Size::new(size, size), 2.0, corner, false, false, false)
 }
 
 /// Turns an image file into the picture shown to other Lunas: a `data:` address of at most `max` characters.
@@ -557,8 +573,13 @@ pub fn read_face(path: &Path, max: usize) -> Option<String> {
     if std::fs::metadata(path).ok()?.len() > MAX_IMAGE_BYTES as u64 {
         return None;
     }
-    let image = open(&std::fs::read(path).ok()?)?.resize_to_fill(64, 64, FilterType::Lanczos3);
+    let file = std::fs::read(path).ok()?;
     let address = |format: &str, bytes: &[u8]| format!("data:image/{format};base64,{}", BASE64.encode(bytes));
+    // Four characters for every three bytes, after the start of the address.
+    if let Some(gif) = crate::face::animated(&file, max.saturating_sub(address("gif", &[]).len()) / 4 * 3) {
+        return Some(address("gif", &gif));
+    }
+    let image = open(&file)?.resize_to_fill(64, 64, FilterType::Lanczos3);
     let mut webp = Cursor::new(Vec::new());
     DynamicImage::ImageRgba8(image.to_rgba8()).write_to(&mut webp, ImageFormat::WebP).ok()?;
     let webp = address("webp", webp.get_ref());
@@ -579,10 +600,16 @@ pub fn read_face(path: &Path, max: usize) -> Option<String> {
 /// A picture that a Luna sent, round and ready to be shown.
 pub fn face(address: &str) -> Option<Picture> {
     let (_, data) = address.strip_prefix("data:image/")?.split_once(";base64,")?;
-    logo(data, 64.0, 32.0)
+    let mut face = decode(&BASE64.decode(data).ok()?, Size::new(64.0, 64.0), 2.0, 32.0, false, false, true)?;
+    // Moving ones have half the pixels, but are shown as large as the others.
+    face.size = Size::new(64.0, 64.0);
+    if let Some(film) = face.film.as_mut().and_then(Arc::get_mut) {
+        film.slow_down();
+    }
+    Some(face)
 }
 
-fn round_corners(image: &mut RgbaImage, radius: f32) {
+pub fn round_corners(image: &mut RgbaImage, radius: f32) {
     let (width, height) = (image.width() as f32, image.height() as f32);
     let radius = radius.min(width / 2.0).min(height / 2.0);
     let edge = radius.ceil() as u32;
@@ -890,8 +917,8 @@ mod tests {
     #[test]
     fn pictures_out_of_sight_make_room_and_failures_are_tried_again() {
         let mut media = Media::default();
-        let packed = |megabytes: usize| Packed { file: vec![0; megabytes * 1024 * 1024].into(), size: PREVIEW, corner: 0.0 };
-        let picture = |megabytes| Content::Picture(Picture { handle: Handle::from_rgba(1, 1, vec![0; 4]), size: PREVIEW, bytes: MIN_PACKED_BYTES, packed: Some(packed(megabytes)) });
+        let packed = |megabytes: usize| Packed { file: vec![0; megabytes * 1024 * 1024].into(), size: PREVIEW, pixels: (1, 1), corner: 0.0 };
+        let picture = |megabytes| Content::Picture(Picture { handle: Handle::from_rgba(1, 1, vec![0; 4]), size: PREVIEW, bytes: MIN_PACKED_BYTES, packed: Some(packed(megabytes)), film: None });
         media.opened(vec![("s".into(), "#a".into())]);
         for name in ["a", "b", "c"] {
             assert!(matches!(media.show(name), Some(Source::Network)));
@@ -927,7 +954,7 @@ mod tests {
             let photo = RgbaImage::from_fn(200, 100, |x, y| image::Rgba([x as u8, y as u8 * 2, 90, alpha]));
             let mut file = Cursor::new(Vec::new());
             photo.write_to(&mut file, ImageFormat::Png).unwrap();
-            let before = decode(file.get_ref(), PREVIEW, 1.0, CORNER, false, true).unwrap();
+            let before = decode(file.get_ref(), PREVIEW, 1.0, CORNER, false, true, true).unwrap();
             let after = before.packed.clone().unwrap().unpack().unwrap();
             assert_eq!((after.size, after.bytes), (before.size, before.bytes));
             assert!(after.packed.is_some_and(|packed| packed.file.len() * 5 < before.bytes), "much smaller");
@@ -937,6 +964,28 @@ mod tests {
             };
             let (before, after) = (pixels(&before), pixels(&Picture { packed: None, ..after }));
             assert!(before.iter().zip(after.iter()).all(|(a, b)| a.abs_diff(*b) < 12));
+        }
+    }
+
+    #[test]
+    fn an_animated_picture_plays_again_after_it_was_out_of_sight() {
+        use crate::film::tests::gif;
+        use image::codecs::gif::Repeat;
+        let frames = [([255, 0, 0], 50), ([0, 0, 255], 50)];
+        // The small one needs little memory, but its thread has to end too.
+        for (side, shown) in [(640, 320.0), (20, 20.0)] {
+            let file = gif(side, side, Repeat::Infinite, &frames);
+            let picture = decode(&file, PREVIEW, 1.5, CORNER, false, true, true).unwrap();
+            assert!(picture.film.is_some() && picture.size == Size::new(shown, shown));
+            let bytes = picture.bytes;
+            let mut media = Media::default();
+            media.show("a");
+            media.loaded("a".into(), Content::Picture(picture));
+            media.hide("a");
+            let Some(Source::Kept(packed)) = media.show("a") else { panic!("not kept") };
+            let again = packed.unpack().unwrap();
+            assert!(again.film.is_some() && (again.size, again.bytes) == (Size::new(shown, shown), bytes));
+            assert!(decode(&file, PREVIEW, 1.5, CORNER, false, false, false).unwrap().film.is_none(), "logos stay still");
         }
     }
 
@@ -966,6 +1015,13 @@ mod tests {
         std::fs::remove_file(&file).unwrap();
         assert!(made.len() <= crate::luna::MAX_FACE && made.starts_with("data:image/jpeg;base64,"));
         assert_eq!(face(&made).unwrap().size, Size::new(64.0, 64.0));
+        assert!(face(&made).unwrap().film.is_none());
+        let frames: Vec<_> = (0..20).map(|n| ([n * 12, 0, 255 - n * 12], 50)).collect();
+        std::fs::write(&file, crate::film::tests::gif(200, 120, image::codecs::gif::Repeat::Infinite, &frames)).unwrap();
+        let made = read_face(&file, crate::luna::MAX_FACE).unwrap();
+        std::fs::remove_file(&file).unwrap();
+        assert!(made.len() <= crate::luna::MAX_FACE && made.starts_with("data:image/gif;base64,"));
+        assert!(face(&made).is_some_and(|face| face.film.is_some() && face.size == Size::new(64.0, 64.0)), "it moves");
         assert!(face("data:image/png;base64,AAAA").is_none() && face("https://x/y.png").is_none());
     }
 

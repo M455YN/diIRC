@@ -2024,6 +2024,7 @@ dependencies = [
  "chrono",
  "dirs",
  "futures",
+ "gif 0.14.2",
  "iced",
  "image",
  "irc",

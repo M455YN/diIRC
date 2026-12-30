@@ -17,7 +17,9 @@ mod drag;
 mod emoji;
 mod events;
 mod extensions;
+mod face;
 mod features;
+mod film;
 mod form;
 mod handover;
 mod single;
@@ -735,6 +737,7 @@ impl App {
 
     fn focus(&mut self, focused: bool) {
         self.focused = focused;
+        film::PLAYS.store(focused, std::sync::atomic::Ordering::Relaxed);
         if focused {
             // Reads what came in the meantime.
             self.select(self.active);
@@ -2168,7 +2171,7 @@ impl Session {
 impl Message {
     /// Whether it comes without the user doing something.
     fn is_automatic(&self) -> bool {
-        matches!(self, Message::Connection(_) | Message::Retry | Message::Tab(_) | Message::Focus(_) | Message::Resized(_) | Message::Preview(_) | Message::Hidden(_) | Message::Previewed(..) | Message::Update(_) | Message::SystemColors(_) | Message::Edit(settings::Edit::Looked(_)) | Message::Changelog(changelog::Do::Loaded(_) | changelog::Do::Looked(_)) | Message::Search(search::Do::Due(_) | search::Do::Found(..) | search::Do::More) | Message::Quick(quick::Do::Due(_) | quick::Do::Found(..)) | Message::Channel(channels::Do::Late(..)) | Message::ForgetFound | Message::Over(..) | Message::Rested(_) | Message::ShowCard(_) | Message::MenuAt(_) | Message::MenuInvites | Message::WhoisLate | Message::Feature(features::Do::Tick) | Message::Extension(extensions::Do::Event(_) | extensions::Do::Responded(..) | extensions::Do::Browsed(..)) | Message::Compose(Compose::Thumbnail(..) | Compose::Sent(..) | Compose::ForgetError))
+        matches!(self, Message::Connection(_) | Message::Retry | Message::Tab(_) | Message::Focus(_) | Message::Resized(_) | Message::Preview(_) | Message::Hidden(_) | Message::Previewed(..) | Message::Update(_) | Message::SystemColors(_) | Message::Edit(settings::Edit::Looked(_)) | Message::Changelog(changelog::Do::Loaded(_) | changelog::Do::Looked(_)) | Message::Search(search::Do::Due(_) | search::Do::Found(..) | search::Do::More) | Message::Quick(quick::Do::Due(_) | quick::Do::Found(..)) | Message::Channel(channels::Do::Late(..)) | Message::ForgetFound | Message::Over(..) | Message::Rested(_) | Message::ShowCard(_) | Message::MenuAt(_) | Message::MenuInvites | Message::WhoisLate | Message::Feature(features::Do::Tick | features::Do::MadeFace(..)) | Message::Extension(extensions::Do::Event(_) | extensions::Do::Responded(..) | extensions::Do::Browsed(..)) | Message::Compose(Compose::Thumbnail(..) | Compose::Sent(..) | Compose::ForgetError))
     }
 }
 

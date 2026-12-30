@@ -45,6 +45,8 @@ pub enum Do {
     ServerAvatars(String, bool),
     ChooseFace(String),
     Face(String, Option<PathBuf>),
+    /// Ready to be shown to others, or nothing when the file is not an image.
+    MadeFace(String, Option<String>),
     RemoveFace(String),
     CopyLog,
     ClearLog,
@@ -114,7 +116,12 @@ impl App {
                 return Task::perform(file, move |path| Message::Feature(Do::Face(id.clone(), path)));
             }
             Do::Face(_, None) => {}
-            Do::Face(id, Some(path)) => match media::read_face(&path, luna::MAX_FACE) {
+            Do::Face(id, Some(path)) => {
+                // An animated one takes a moment.
+                let made = async move { tokio::task::spawn_blocking(move || media::read_face(&path, luna::MAX_FACE)).await.ok().flatten() };
+                return Task::perform(made, move |face| Message::Feature(Do::MadeFace(id.clone(), face)));
+            }
+            Do::MadeFace(id, face) => match face {
                 Some(face) => {
                     self.error = None;
                     self.set_face(&id, Some(face));
