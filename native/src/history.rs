@@ -2,6 +2,7 @@
 //! `[2026-12-29 16:00:00] <nick> text`, optionally followed by U+001E and JSON metadata.
 //! Both clients write to the same files, so a conversation goes on in either of them.
 
+use std::cell::RefCell;
 use std::collections::HashSet;
 use std::fmt;
 use std::fs::File;
@@ -49,11 +50,25 @@ pub struct History {
     shared: PathBuf,
     /// Where older versions of this client kept their own; emptied by `adopt`.
     old: PathBuf,
+    /// Between `hold` and `flush`: the lines still to be written, by conversation.
+    held: RefCell<Option<Vec<(String, String)>>>,
 }
 
 impl History {
     pub fn new(old: PathBuf, shared: PathBuf) -> Self {
-        Self { shared, old }
+        Self { shared, old, held: RefCell::default() }
+    }
+
+    /// Collects what is appended until `flush`. Opening a file costs far more than writing a line.
+    pub fn hold(&self) {
+        self.held.borrow_mut().get_or_insert_default();
+    }
+
+    /// Writes what was collected.
+    pub fn flush(&self) -> io::Result<()> {
+        let held = self.held.take().unwrap_or_default();
+        // One file that cannot be written does not keep the others from it.
+        held.into_iter().map(|(target, lines)| self.write(&target, &lines)).fold(Ok(()), io::Result::and)
     }
 
     /// Moves what older versions wrote into the shared files. When that fails, `load` still finds it.
@@ -63,6 +78,7 @@ impl History {
 
     /// The newest `count` entries of a conversation.
     pub fn load(&self, target: &str, count: usize) -> io::Result<Vec<Entry>> {
+        self.flush_held()?;
         let mut entries = tail(&luna_file(&self.shared, target), count)?;
         let old = tail(&self.old.join(old_name(target)), count)?;
         if !old.is_empty() {
@@ -76,6 +92,7 @@ impl History {
 
     /// Goes through a whole conversation without keeping it in memory.
     pub fn each(&self, target: &str, mut act: impl FnMut(Entry)) -> io::Result<()> {
+        self.flush_held()?;
         if self.old.join(old_name(target)).exists() {
             self.load(target, usize::MAX)?.into_iter().for_each(act);
             return Ok(());
@@ -98,15 +115,38 @@ impl History {
 
     /// `own` leaves room for the id that the server gives to our message a moment later.
     pub fn append(&self, target: &str, entry: &Entry, own: bool) -> io::Result<()> {
+        let line = write(entry, own)?;
+        if let Some(held) = self.held.borrow_mut().as_mut() {
+            match held.iter_mut().find(|(other, _)| other.eq_ignore_ascii_case(target)) {
+                Some((_, lines)) => lines.push_str(&line),
+                None => held.push((target.into(), line)),
+            }
+            return Ok(());
+        }
+        self.write(target, &line)
+    }
+
+    /// Before the files are read or changed. Goes on collecting.
+    fn flush_held(&self) -> io::Result<()> {
+        let is_held = self.held.borrow().is_some();
+        let result = self.flush();
+        if is_held {
+            self.hold();
+        }
+        result
+    }
+
+    fn write(&self, target: &str, lines: &str) -> io::Result<()> {
         std::fs::create_dir_all(&self.shared)?;
         // Opened every time, because the Tauri client replaces the file when a message is edited.
         let mut file = File::options().create(true).append(true).open(luna_file(&self.shared, target))?;
-        file.write_all(write(entry, own)?.as_bytes())
+        file.write_all(lines.as_bytes())
     }
 
     /// Adds the id of a message that is already there, without moving any line: the Tauri client knows lines by their place.
     pub fn confirm(&self, target: &str, time: &str, sender: &str, id: &str) -> io::Result<()> {
         const RECENT: u64 = 256 * 1024;
+        self.flush_held()?;
         let mut file = File::options().read(true).write(true).open(luna_file(&self.shared, target))?;
         let mut place = file.metadata()?.len().saturating_sub(RECENT);
         file.seek(SeekFrom::Start(place))?;
@@ -141,6 +181,7 @@ impl History {
     /// Wipes a message that was deleted. Its line stays, filled with spaces: both clients skip it, no other line moves,
     /// and a client that has the file open can go on writing.
     pub fn erase(&self, target: &str, id: &str) -> io::Result<()> {
+        self.flush_held()?;
         let path = luna_file(&self.shared, target);
         let data = match std::fs::read(&path) {
             Ok(data) => data,
@@ -405,6 +446,29 @@ mod tests {
         assert_eq!(std::fs::read_to_string(shared.join("#Chan_x.log")).unwrap(), format!("{first}{merged}{last}[2026-12-29 10:00:03] <bob> a b\n"));
         assert_eq!(std::fs::read_to_string(old.join("#chan%2fx.log.before")).unwrap(), format!("{first}{last}"));
         assert_eq!(std::fs::read_to_string(old.join("#chan%2fx.log.merged")).unwrap(), own);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn held_lines_are_written_together_and_before_reading() {
+        let dir = folder("held");
+        let history = History::new(dir.join("old"), dir.clone());
+        history.hold();
+        for (target, text) in [("#a", "1"), ("#b", "2"), ("#A", "3")] {
+            history.append(target, &entry("10:00:01", "al", text), false).unwrap();
+        }
+        assert!(!dir.join("#a.log").exists(), "still held");
+        assert_eq!(texts(&history, "#a", 10), ["1", "3"]);
+        history.append("#a", &entry("10:00:02", "me", "4"), true).unwrap();
+        history.confirm("#a", "2026-12-29 10:00:02", "me", "id-4").unwrap();
+        history.append("#b", &entry("10:00:03", "al", "5"), false).unwrap();
+        history.flush().unwrap();
+        let other = History::new(dir.join("old"), dir.clone());
+        assert_eq!(texts(&other, "#a", 10), ["1", "3", "4"]);
+        assert_eq!(other.load("#a", 1).unwrap()[0].id.as_deref(), Some("id-4"));
+        assert_eq!(texts(&other, "#b", 10), ["2", "5"]);
+        history.append("#b", &entry("10:00:04", "al", "6"), false).unwrap();
+        assert_eq!(texts(&other, "#b", 10), ["2", "5", "6"], "no longer held");
         std::fs::remove_dir_all(dir).unwrap();
     }
 

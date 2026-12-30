@@ -486,7 +486,7 @@ mod tests {
     fn hear(app: &mut App, lines: &[&str]) {
         for line in lines {
             let message = Box::new(format!("{line}\r\n").parse().unwrap());
-            let _ = app.update(Message::Connection(Update { server_id: "s".into(), attempt: app.attempts, event: Event::Received(message) }));
+            let _ = app.update(Message::Connection(vec![Update { server_id: "s".into(), attempt: app.attempts, event: Event::Received(message) }]));
         }
     }
 

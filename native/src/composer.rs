@@ -91,7 +91,7 @@ pub enum Compose {
     /// Looks for files in the clipboard.
     Paste,
     Attach(Vec<Source>),
-    Thumbnail(u64, Option<Picture>),
+    Thumbnail(u64, Option<Box<Picture>>),
     Sent(u64, Result<String, String>),
     Detach(usize),
     /// Starts to answer the message with this number, or stops.
@@ -360,7 +360,7 @@ impl App {
             Compose::Attach(files) => return self.attach(files),
             Compose::Thumbnail(id, image) => {
                 if let Some(file) = self.composers().flat_map(|composer| &mut composer.files).find(|file| file.id == id) {
-                    file.image = image;
+                    file.image = image.map(|image| *image);
                 }
                 return Task::none();
             }
@@ -418,7 +418,7 @@ impl App {
             let (send, handle) = Task::perform(send, move |result| Message::Compose(Compose::Sent(id, result))).abortable();
             tasks.push(send);
             let name = source.name();
-            tasks.push(Task::perform(upload::thumbnail(source), move |image| Message::Compose(Compose::Thumbnail(id, image))));
+            tasks.push(Task::perform(upload::thumbnail(source), move |image| Message::Compose(Compose::Thumbnail(id, image.map(Box::new)))));
             self.composer.files.push(Attachment { id, name, image: None, url: None, _sending: handle.abort_on_drop() });
         }
         Task::batch(tasks)

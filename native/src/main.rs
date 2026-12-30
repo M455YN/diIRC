@@ -23,6 +23,7 @@ mod handover;
 mod single;
 mod history;
 mod ignore;
+mod label;
 mod link;
 mod luna;
 mod markdown;
@@ -367,7 +368,7 @@ struct Link {
 
 /// A newer version, offered at the start.
 struct Offer {
-    release: Release,
+    release: Box<Release>,
     installing: bool,
     error: Option<String>,
 }
@@ -414,7 +415,7 @@ enum Message {
     ConfirmRemoval,
     /// Opens the settings of the client.
     Settings,
-    Client(Client),
+    Client(Box<Client>),
     /// Something else done in the window with the settings.
     Edit(settings::Edit),
     /// Whether the system uses light colours.
@@ -427,7 +428,8 @@ enum Message {
     Complete(String),
     Connect,
     Disconnect,
-    Connection(Update),
+    /// What came at once from one server.
+    Connection(Vec<Update>),
     Open(usize, String),
     /// Shows a server on the conversation that was open there.
     Select(usize),
@@ -476,7 +478,7 @@ enum Message {
     /// By their place in the list.
     GoToBookmark(usize),
     /// Shows a message of an open server.
-    GoTo(Bookmark),
+    GoTo(Box<Bookmark>),
     RemoveBookmark(usize),
     Search(search::Do),
     Quick(quick::Do),
@@ -491,19 +493,19 @@ enum Message {
     /// The window with the notes of all versions.
     Changelog(changelog::Do),
     /// The result of looking for a newer version.
-    Update(Option<Release>),
+    Update(Option<Box<Release>>),
     InstallUpdate,
     Installed(Result<(), String>),
     /// The preview of a link came into view.
     Preview(String),
     /// It went away again.
     Hidden(String),
-    Previewed(String, Content),
+    Previewed(String, Box<Content>),
     /// Folds an image in the chat or shows it again.
     FoldImage(String),
     /// Opens an image in full size.
     View(String),
-    Viewed(String, Content),
+    Viewed(String, Box<Content>),
     SaveImage,
     ImageSaved(Result<PathBuf, String>),
     /// Opens the notification settings.
@@ -528,6 +530,9 @@ enum Message {
     Feature(features::Do),
     Extension(extensions::Do),
 }
+
+/// Every place that can be clicked keeps room for a dozen messages, and a chat has a thousand of them. Box what is large.
+const _: () = assert!(size_of::<Message>() <= 72);
 
 impl App {
     fn new() -> (Self, Task<Message>) {
@@ -972,7 +977,7 @@ impl App {
             group: Group::Messages,
             label: quick::excerpt(&mark.text, &query),
             about: format!("{} · {} · {}", mark.nick, mark.chat, mark.time.get(..16).unwrap_or(&mark.time)),
-            message: Message::GoTo(mark),
+            message: Message::GoTo(mark.into()),
         }));
         entries
     }
@@ -1347,7 +1352,7 @@ impl App {
             }
             Message::Feature(message) => return self.feature(message),
             Message::Extension(message) => return self.extension(message),
-            Message::Client(client) => self.set_client(client),
+            Message::Client(client) => self.set_client(*client),
             Message::Motd(motd, nowhere) => {
                 self.sessions[self.active].server.motd = motd;
                 if nowhere {
@@ -1394,7 +1399,7 @@ impl App {
                     _ => session.connection = None,
                 }
             }
-            Message::Connection(update) => return self.connection_event(update),
+            Message::Connection(updates) => return self.connection_events(updates),
             Message::Open(index, name) => {
                 self.select(index);
                 self.found = None;
@@ -1568,7 +1573,7 @@ impl App {
             }
             Message::GoToBookmark(index) => {
                 let Some(mark) = self.bookmarks.get(index).cloned() else { return Task::none() };
-                return self.handle(Message::GoTo(mark));
+                return self.handle(Message::GoTo(mark.into()));
             }
             Message::GoTo(mark) => {
                 let Some(index) = self.sessions.iter().position(|session| session.server.id == mark.server) else { return Task::none() };
@@ -1606,7 +1611,7 @@ impl App {
                 if let Some(offer) = self.offer.as_mut().filter(|offer| !offer.installing) {
                     offer.installing = true;
                     offer.error = None;
-                    return Task::perform(update::install(offer.release.clone()), Message::Installed);
+                    return Task::perform(update::install(*offer.release.clone()), Message::Installed);
                 }
             }
             Message::Installed(Ok(())) => {
@@ -1627,16 +1632,16 @@ impl App {
             Message::Preview(url) => {
                 match self.media.show(&url) {
                     None => {}
-                    Some(media::Source::Kept(packed)) => return Task::perform(media::unpack(packed), move |content| Message::Previewed(url.clone(), content)),
+                    Some(media::Source::Kept(packed)) => return Task::perform(media::unpack(packed), move |content| Message::Previewed(url.clone(), content.into())),
                     Some(media::Source::Network) => return window::latest().and_then(window::scale_factor).then(move |scale| {
                         let source = url.clone();
                         let load = media::load(url.clone(), media::PREVIEW, scale);
-                        Task::perform(load, move |content| Message::Previewed(source.clone(), content))
+                        Task::perform(load, move |content| Message::Previewed(source.clone(), content.into()))
                     }),
                 }
             }
             Message::Hidden(url) => self.media.hide(&url),
-            Message::Previewed(url, content) => self.media.loaded(url, content),
+            Message::Previewed(url, content) => self.media.loaded(url, *content),
             Message::FoldImage(url) => {
                 if !self.media.folded.remove(&url) {
                     self.media.folded.insert(url);
@@ -1648,12 +1653,12 @@ impl App {
                 return screen.then(move |(size, scale)| {
                     let source = url.clone();
                     let room = Size::new((size.width - 32.0).max(1.0), (size.height - 100.0).max(1.0));
-                    Task::perform(media::load(url.clone(), room, scale), move |content| Message::Viewed(source.clone(), content))
+                    Task::perform(media::load(url.clone(), room, scale), move |content| Message::Viewed(source.clone(), content.into()))
                 });
             }
             Message::Viewed(url, content) => {
                 if let Some(viewer) = self.viewer.as_mut().filter(|viewer| viewer.url == url) {
-                    viewer.content = Some(content);
+                    viewer.content = Some(*content);
                 }
             }
             Message::SaveImage => {
@@ -1749,6 +1754,16 @@ impl App {
             }
         }
         Task::none()
+    }
+
+    fn connection_events(&mut self, updates: Vec<Update>) -> Task<Message> {
+        let id = updates.first().map(|update| update.server_id.clone());
+        let index = self.sessions.iter().position(|session| Some(&session.server.id) == id.as_ref());
+        let Some(index) = index else { return Task::none() };
+        self.sessions[index].model.hold_history();
+        let tasks: Vec<_> = updates.into_iter().map(|update| self.connection_event(update)).collect();
+        self.sessions[index].model.write_history();
+        Task::batch(tasks)
     }
 
     fn connection_event(&mut self, Update { server_id, attempt, event }: Update) -> Task<Message> {
@@ -2303,7 +2318,7 @@ mod tests {
         let mut app = App::load(root.clone());
         let lose = |app: &mut App| {
             let attempt = app.sessions[0].connection.as_ref().expect("connected").attempt;
-            let _ = app.update(Message::Connection(Update { server_id: "s".into(), attempt, event: Event::Closed("lost".into()) }));
+            let _ = app.update(Message::Connection(vec![Update { server_id: "s".into(), attempt, event: Event::Closed("lost".into()) }]));
             app.sessions[0].retry.map(|time| time.saturating_duration_since(Instant::now()).as_secs_f32().round())
         };
         let come = |app: &mut App| {
@@ -2423,7 +2438,7 @@ mod tests {
             let attempt = app.sessions[0].connection.as_ref().unwrap().attempt;
             for line in [":s 375 me :-".to_string(), format!(":s 372 me :- {text}"), ":s 376 me :End".into()] {
                 let message = Box::new(format!("{line}\r\n").parse().unwrap());
-                let _ = app.update(Message::Connection(Update { server_id: app.sessions[0].server.id.clone(), attempt, event: Event::Received(message) }));
+                let _ = app.update(Message::Connection(vec![Update { server_id: app.sessions[0].server.id.clone(), attempt, event: Event::Received(message) }]));
             }
             let shown = app.sessions[0].motd_due;
             let _ = app.update(Message::Cancel);

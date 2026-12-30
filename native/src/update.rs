@@ -98,7 +98,7 @@ pub fn client() -> Result<Client, String> {
 }
 
 /// Looks for a newer version. Problems are not reported: without a network there is simply nothing to offer.
-pub async fn check(settings: Settings) -> Option<Release> {
+pub async fn check(settings: Settings) -> Option<Box<Release>> {
     // First the window and the connections. By now the replaced program has ended too.
     tokio::time::sleep(Duration::from_millis(2500)).await;
     if let Ok(exe) = std::env::current_exe() {
@@ -108,8 +108,9 @@ pub async fn check(settings: Settings) -> Option<Release> {
 }
 
 /// Looks for a newer version when the user asks for it.
-pub async fn check_now(settings: Settings) -> Result<Option<Release>, String> {
-    find(&client()?, Source::of(&settings), &current(), settings.channel_switched).await
+pub async fn check_now(settings: Settings) -> Result<Option<Box<Release>>, String> {
+    let found = find(&client()?, Source::of(&settings), &current(), settings.channel_switched).await?;
+    Ok(found.map(Box::new))
 }
 
 /// `any` also takes an older version.

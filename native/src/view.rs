@@ -13,6 +13,7 @@ mod quick;
 mod search;
 mod settings;
 
+use std::borrow::Cow;
 use std::collections::HashSet;
 use std::sync::atomic::{AtomicU8, Ordering};
 use std::sync::LazyLock;
@@ -32,6 +33,7 @@ use iced::{border, color, mouse, padding, Background, Border, Center, Color, Ele
 use crate::alerts::{Alert, Channels, Rules, Scope, Tone};
 use crate::bookmarks::Bookmark;
 use crate::chat_text::ChatText;
+use crate::label::Label;
 use crate::composer::Compose;
 use crate::link::{self, split_links};
 use crate::media::{self, file_name, Content, Kind, Media, Page, Picture, State, Tweet, AVATAR, VIDEO};
@@ -890,9 +892,10 @@ impl App {
     }
 
     fn user<'a>(&'a self, session: &'a Session, nick: &'a str, name: &'a str, role: Option<usize>, is_focused: bool) -> Element<'a, Message> {
-        let status = |label: String, color| text(label).size(11).color(color).line_height(text::LineHeight::Absolute(14.into())).wrapping(text::Wrapping::None);
+        let one_line = |label: Label<'a>| Element::from(Label { wrapping: text::Wrapping::None, ..label });
+        let status = |text, color| one_line(Label { line_height: text::LineHeight::Absolute(14.into()), ..label(text, 11.0, FONT, color) });
         let name = column![
-            text(name).font(MEDIUM).color(colors().body).line_height(LINE).wrapping(text::Wrapping::None),
+            one_line(label(name, 14.0, MEDIUM, colors().body)),
             match session.model.away(nick) {
                 Some(reason) => status(away_text(reason), colors().warning),
                 None => status("Online".into(), colors().online),
@@ -1571,8 +1574,13 @@ fn short_time(line: &Line) -> &str {
 }
 
 /// The time in front of a line of the compact layout.
-fn dense_time<'a>(line: &Line) -> text::Text<'a> {
-    text(format!("[{}]", short_time(line))).size(12).font(Font::MONOSPACE).color(colors().faint).line_height(LINE).wrapping(text::Wrapping::None)
+fn dense_time<'a>(line: &Line) -> Label<'a> {
+    Label { wrapping: text::Wrapping::None, ..label(format!("[{}]", short_time(line)), 12.0, Font::MONOSPACE, colors().faint) }
+}
+
+/// For texts that a list has hundreds of.
+fn label<'a>(text: impl Into<Cow<'a, str>>, size: f32, font: Font, color: Color) -> Label<'a> {
+    Label { text: text.into(), size, font, color, line_height: LINE, wrapping: text::Wrapping::default() }
 }
 
 /// A line without an author.
@@ -1582,7 +1590,7 @@ fn event<'a>(line: &'a Line, shown: &str, look: &Look<'a>) -> Element<'a, Messag
     if look.client.compact {
         return container(row![dense_time(line), body].spacing(8)).padding([1, 12]).into();
     }
-    let time = text(short_time(line)).size(10).font(Font::MONOSPACE).color(colors().faint).line_height(LINE);
+    let time = label(short_time(line), 10.0, Font::MONOSPACE, colors().faint);
     container(row![container(time).center_x(40), body].spacing(8).align_y(Center)).padding([4, 19]).into()
 }
 
@@ -1652,16 +1660,16 @@ fn message<'a>(line: &'a Line, number: i64, name: Option<&'a str>, continued: bo
     let body = body.extend(previews).push((!kinds.is_empty()).then(|| chips(kinds, number, look)));
 
     let (content, padding) = if look.client.compact {
-        let author = (!line.action).then(|| text(format!("<{name}>")).font(SEMIBOLD).color(nick_color(nick)).line_height(LINE).wrapping(text::Wrapping::None));
+        let author = (!line.action).then(|| Label { wrapping: text::Wrapping::None, ..label(format!("<{name}>"), 14.0, SEMIBOLD, nick_color(nick)) });
         let author = author.map(|author| person(author, Person::Author(number), look.over));
         (row![dense_time(line)].push(author).push(body), padding::horizontal(12).vertical(1))
     } else if continued {
         (row![space().width(40), body], padding::horizontal(19).vertical(2))
     } else {
-        let time = text(show_time(&line.time, look.client)).size(12).color(colors().muted).line_height(LINE);
+        let time = label(show_time(&line.time, look.client), 12.0, FONT, colors().muted);
         let mut header = row![].spacing(8).align_y(Center);
         if !line.action {
-            let author = text(name).font(SEMIBOLD).color(colors().title).line_height(LINE);
+            let author = label(name, 14.0, SEMIBOLD, colors().title);
             header = header.push(person(author, Person::Author(number), look.over));
         }
         (row![person(avatar(nick, 40.0, look.session.face(nick)), Person::Avatar(number), look.over), column![header.push(time), body]], padding::horizontal(19).top(10).bottom(2))
@@ -1677,7 +1685,7 @@ fn message<'a>(line: &'a Line, number: i64, name: Option<&'a str>, continued: bo
     }
     let base = stack![base].push(mark.map(|color| bar(3, Fill, color, border::radius(0))));
     let time = (continued && !look.client.compact).then(|| {
-        let time = text(short_time(line)).size(10).font(Font::MONOSPACE).color(colors().faint).line_height(LINE);
+        let time = label(short_time(line), 10.0, Font::MONOSPACE, colors().faint);
         let time = container(time).center_x(40);
         if has_previews { time.padding(padding::top(2)) } else { time.center_y(Fill) }
     });

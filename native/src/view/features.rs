@@ -214,7 +214,7 @@ impl App {
         for setting in &manifest.settings {
             let key = &setting.key;
             let label = if setting.label.is_empty() { key } else { &setting.label };
-            let set = move |value: Value| ext(extensions::Do::Set(id.clone(), key.clone(), value));
+            let set = move |value: Value| ext(extensions::Do::Set(id.clone(), key.clone(), value.into()));
             card = card.push(match (setting.kind, all.value(id, setting)) {
                 (SettingKind::Text, value) => Element::from(column![small(label), field(&setting.placeholder, value.as_str().unwrap_or_default()).padding(8).on_input(move |text| set(text.into()))].spacing(4)),
                 (SettingKind::Boolean, value) => row![small(label).width(Fill), toggle(value == true, move |on| set(on.into()))].align_y(Center).into(),

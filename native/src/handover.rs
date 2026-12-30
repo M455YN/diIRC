@@ -415,7 +415,7 @@ mod tests {
         app.save_bookmarks();
         app.sessions[0].model.sent("Bob", "hej");
         app.sessions[0].model.close("ala");
-        let _ = app.update(Message::Client(servers::Client { quit: "cześć".into(), ..app.client.clone() }));
+        let _ = app.update(Message::Client(servers::Client { quit: "cześć".into(), ..app.client.clone() }.into()));
         assert_eq!(app.sessions[0].server.private, ["Bob"]);
         app.hand_over(false).unwrap();
         let mut expected = json!({

@@ -82,7 +82,7 @@ pub enum Edit {
     /// Changes to the Tauri client.
     GoBack,
     LookForUpdate,
-    Looked(Result<Option<Release>, String>),
+    Looked(Result<Option<Box<Release>>, String>),
 }
 
 impl Window {
@@ -372,7 +372,7 @@ mod tests {
         app.ignore(true, "eve");
         app.ignore(false, "SPAMMER");
         assert_eq!(app.client.ignored, ["Eve"]);
-        let _ = app.update(Message::Client(Client { compact: true, ..app.client.clone() }));
+        let _ = app.update(Message::Client(Client { compact: true, ..app.client.clone() }.into()));
         edit(&mut app, Edit::Skip("s2".into(), None));
         edit(&mut app, Edit::Skip("s1".into(), Some("#a".into())));
 

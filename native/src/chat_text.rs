@@ -63,11 +63,15 @@ impl State {
 
     /// Forgets the shaped text when it is far from what is seen.
     fn rest(&mut self, bounds: Rectangle, viewport: &Rectangle) {
-        let is_near = bounds.y < viewport.y + 2.0 * viewport.height && bounds.y + bounds.height > viewport.y - viewport.height;
-        if !is_near {
+        if !is_near(bounds, viewport) {
             *self.paragraph.get_mut() = None;
         }
     }
+}
+
+/// Whether something is seen, or will be after a little scrolling.
+pub fn is_near(bounds: Rectangle, viewport: &Rectangle) -> bool {
+    bounds.y < viewport.y + 2.0 * viewport.height && bounds.y + bounds.height > viewport.y - viewport.height
 }
 
 /// Collects the selected text of all lines; empty when nothing is selected.

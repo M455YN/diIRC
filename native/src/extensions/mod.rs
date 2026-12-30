@@ -271,10 +271,10 @@ impl Dialog {
 
 #[derive(Debug, Clone)]
 pub enum Do {
-    Event(Event),
-    Responded(Call, Request, Result<Response, Problem>),
+    Event(Box<Event>),
+    Responded(Box<(Call, Request, Result<Response, Problem>)>),
     Enable(String, bool),
-    Set(String, String, Value),
+    Set(String, String, Box<Value>),
     /// Forgets a trusted certificate: the extension and the host.
     Forget(String, String),
     AskRemove(Option<String>),
@@ -364,7 +364,7 @@ impl Extensions {
     pub fn start_all(&mut self) -> Task<Message> {
         let ids: Vec<String> = self.installed.iter().map(|manifest| manifest.id.clone()).collect();
         ids.iter().for_each(|id| self.start(id));
-        self.receiver.take().map_or_else(Task::none, |receiver| Task::run(receiver, |event| Message::Extension(Do::Event(event))))
+        self.receiver.take().map_or_else(Task::none, |receiver| Task::run(receiver, |event| Message::Extension(Do::Event(event.into()))))
     }
 
     fn start(&mut self, id: &str) {
@@ -483,7 +483,7 @@ impl Extensions {
         // Only what the extension names and the user approved.
         let allowed = manifest.permissions.network.iter().filter(|host| state.network.contains(host)).cloned().collect();
         let pin = state.pins.get(&net::host(&request.url)).cloned();
-        Task::perform(net::request(request.clone(), allowed, pin), move |result| Message::Extension(Do::Responded(call.clone(), request.clone(), result)))
+        Task::perform(net::request(request.clone(), allowed, pin), move |result| Message::Extension(Do::Responded((call.clone(), request.clone(), result).into())))
     }
 
     fn call(&mut self, call: Call, method: &str, params: &Value) -> Task<Message> {
@@ -620,7 +620,8 @@ impl App {
     pub fn extension(&mut self, message: Do) -> Task<Message> {
         let extensions = &mut self.extensions;
         match message {
-            Do::Event(Event { id, start, what }) => {
+            Do::Event(event) => {
+                let Event { id, start, what } = *event;
                 // One that was stopped has nothing more to say.
                 if extensions.engines.get(&id).is_none_or(|engine| engine.start != start) {
                     return Task::none();
@@ -633,7 +634,8 @@ impl App {
                     }
                 }
             }
-            Do::Responded(call, request, result) => {
+            Do::Responded(answer) => {
+                let (call, request, result) = *answer;
                 let host = net::host(&request.url);
                 match result {
                     Ok(response) => extensions.answer(&call, Ok(response.json())),
@@ -656,7 +658,7 @@ impl App {
                 if enabled { extensions.start(&id) } else { extensions.stop(&id) }
             }
             Do::Set(id, key, value) => {
-                extensions.saved.states.entry(id).or_default().settings.insert(key, value);
+                extensions.saved.states.entry(id).or_default().settings.insert(key, *value);
                 extensions.save();
             }
             Do::Forget(id, host) => {

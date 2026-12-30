@@ -434,7 +434,7 @@ mod tests {
 
         // With tiles turned on every opened one gets its own, also from another server.
         let client = Client { tiles: true, ..app.client.clone() };
-        send(&mut app, Message::Client(client));
+        send(&mut app, Message::Client(client.into()));
         send(&mut app, Message::Open(0, "#b".into()));
         assert_eq!(names(&app).len(), 2, "already on screen");
         send(&mut app, Message::Select(1));

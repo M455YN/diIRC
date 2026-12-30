@@ -801,6 +801,17 @@ impl Model {
         self.record(target, time, Entry { time: format_time(time), sender: nick.unwrap_or_else(|| SYSTEM.into()), text, ..Entry::default() });
     }
 
+    /// What comes until `write_history` goes to the disk with one write for every conversation.
+    pub fn hold_history(&self) {
+        self.history.hold();
+    }
+
+    pub fn write_history(&mut self) {
+        if let Err(error) = self.history.flush() {
+            self.history_error = Some(format!("{}: {error}", t("History not saved", "Nie zapisano historii")));
+        }
+    }
+
     fn save(&mut self, target: &str, entry: &Entry) {
         // Only our own messages get their ids later.
         if let Err(error) = self.history.append(target, entry, entry.sender == self.nick) {

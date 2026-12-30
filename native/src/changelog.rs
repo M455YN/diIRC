@@ -37,7 +37,7 @@ pub struct Window {
     pub error: Option<String>,
     pub unfolded: HashSet<Version>,
     pub looking: Looking,
-    pub found: Option<Release>,
+    pub found: Option<Box<Release>>,
 }
 
 #[derive(Debug, Clone)]
@@ -47,7 +47,7 @@ pub enum Do {
     Loaded(Result<Vec<Notes>, String>),
     Unfold(Version),
     Look,
-    Looked(Result<Option<Release>, String>),
+    Looked(Result<Option<Box<Release>>, String>),
     Offer,
 }
 

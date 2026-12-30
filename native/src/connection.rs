@@ -32,6 +32,9 @@ pub struct Settings {
     pub channels: Vec<String>,
 }
 
+/// The most events handled before the window is painted again.
+const AT_ONCE: usize = 100;
+
 /// An event with the server and the connection attempt it belongs to.
 #[derive(Debug, Clone)]
 pub struct Update {
@@ -49,7 +52,7 @@ pub enum Event {
     Closed(String),
 }
 
-pub fn connect(settings: &Settings) -> impl Stream<Item = Update> + use<> {
+pub fn connect(settings: &Settings) -> impl Stream<Item = Vec<Update>> + use<> {
     let settings = settings.clone();
     let (server_id, attempt) = (settings.server_id.clone(), settings.attempt);
     iced::stream::channel(100, async move |mut output: mpsc::Sender<Event>| {
@@ -60,6 +63,8 @@ pub fn connect(settings: &Settings) -> impl Stream<Item = Update> + use<> {
         let _ = output.send(Event::Closed(reason)).await;
     })
     .map(move |event| Update { server_id: server_id.clone(), attempt, event })
+    // Takes only what is already there and waits for nothing.
+    .ready_chunks(AT_ONCE)
 }
 
 async fn run(settings: Settings, output: &mut mpsc::Sender<Event>) -> irc::error::Result<()> {

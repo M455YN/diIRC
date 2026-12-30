@@ -104,7 +104,7 @@ const SEARCH: [(Both, Tab); 42] = [
 /// Changes one of the settings.
 macro_rules! set {
     ($client:ident, $field:ident) => {
-        move |$field| Message::Client(Client { $field, ..$client.clone() })
+        move |$field| Message::Client(Client { $field, ..$client.clone() }.into())
     };
 }
 
@@ -205,7 +205,7 @@ impl Window {
             let change = move |shown| {
                 let mut events = client.events;
                 events[index] = shown;
-                Message::Client(Client { events, ..client.clone() })
+                Message::Client(Client { events, ..client.clone() }.into())
             };
             row![text(label.get()).color(colors().body).width(Fill), toggle(client.events[index], change)].align_y(Center).into()
         });
@@ -308,7 +308,7 @@ impl Window {
             let dot = container(bar(8, 8, if selected { colors().accent } else { Color::TRANSPARENT }, border::radius(4))).center(18);
             let dot = dot.style(move |_| container::Style::default().border(border::rounded(9).width(1).color(if selected { colors().accent } else { colors().outline })));
             let texts = column![text(label).font(SEMIBOLD).color(colors().title), small(about)].spacing(2).width(Fill);
-            let updates = Message::Client(Client { updates: mode, ..client.clone() });
+            let updates = Message::Client(Client { updates: mode, ..client.clone() }.into());
             button(row![dot, texts].spacing(12).align_y(Center)).width(Fill).padding(12).style(chosen(selected)).on_press(updates).into()
         });
         let version = container(text(format!("v{}", update::current())).size(12).font(Font::MONOSPACE).color(colors().link)).padding([3, 8]);
@@ -471,14 +471,14 @@ impl Window {
 }
 
 fn look(client: &Client) -> Element<'_, Message> {
-    let color = |image, label, about, colors| tile(image, label, about, client.colors == colors, Message::Client(Client { colors, ..client.clone() }));
+    let color = |image, label, about, colors| tile(image, label, about, client.colors == colors, Message::Client(Client { colors, ..client.clone() }.into()));
     let tiles = row![
         color(MONITOR, t("System", "Systemowy"), t("Follow the OS setting", "Zgodnie z ustawieniem systemu"), Colors::System),
         color(SUN, t("Light", "Jasny"), t("Bright surfaces", "Jasne powierzchnie"), Colors::Light),
         color(MOON, t("Dark", "Ciemny"), t("Default dark theme", "Domyślny ciemny motyw"), Colors::Dark),
         color(SPARKLES, "OLED", t("Pure black surfaces", "Czysta czerń"), Colors::Oled),
     ];
-    let layout = |image, label, about, compact| tile(image, label, about, client.compact == compact, Message::Client(Client { compact, ..client.clone() }));
+    let layout = |image, label, about, compact| tile(image, label, about, client.compact == compact, Message::Client(Client { compact, ..client.clone() }.into()));
     let layouts = row![
         layout(
             MESSAGE,
@@ -494,7 +494,7 @@ fn look(client: &Client) -> Element<'_, Message> {
         ),
     ];
 
-    let window = |image, label, about, tiles| tile(image, label, about, client.tiles == tiles, Message::Client(Client { tiles, ..client.clone() }));
+    let window = |image, label, about, tiles| tile(image, label, about, client.tiles == tiles, Message::Client(Client { tiles, ..client.clone() }.into()));
     let windows = row![
         window(
             MESSAGE,
@@ -513,7 +513,7 @@ fn look(client: &Client) -> Element<'_, Message> {
     // Below that the emoji would be smaller than the text.
     let size = slider(0..=64u8, client.emoji_size, move |size| {
         let emoji_size = if size == 0 { 0 } else { size.max(14) };
-        Message::Client(Client { emoji_size, ..client.clone() })
+        Message::Client(Client { emoji_size, ..client.clone() }.into())
     });
     let size = size.step(2u8).style(|_, _| slider::Style {
         rail: slider::Rail { backgrounds: (colors().accent.into(), colors().solid.into()), width: 4.0, border: border::rounded(2) },
@@ -675,7 +675,7 @@ fn writing(client: &Client) -> Element<'_, Message> {
     let completion = completion.push(text(example).size(12).color(colors().link).wrapping(WRAP));
 
     // Spaces cannot be part of a nick.
-    let nick = field("User", &client.nick).on_input(move |nick| Message::Client(Client { nick: nick.split_whitespace().collect(), ..client.clone() }));
+    let nick = field("User", &client.nick).on_input(move |nick| Message::Client(Client { nick: nick.split_whitespace().collect(), ..client.clone() }.into()));
     let you = column![
         labelled(Both("Default nickname for new servers", "Domyślny nick dla nowych serwerów"), nick),
         labelled(Both("Quit message (when you disconnect)", "Wiadomość wyjścia (przy rozłączeniu)"), field(crate::QUIT, &client.quit).on_input(set!(client, quit))),
@@ -751,7 +751,7 @@ fn media<'a>(client: &'a Client, app: &'a App) -> Element<'a, Message> {
     }
 
     let uploads = &client.uploads;
-    let upload = move |uploads| Message::Client(Client { uploads, ..client.clone() });
+    let upload = move |uploads| Message::Client(Client { uploads, ..client.clone() }.into());
     let hosts = [
         (Host::Disabled, t("Disabled", "Wyłączone")),
         (Host::Litterbox, t("Litterbox (public, expires after 1 h - 72 h)", "Litterbox (publiczne, wygasa po 1 h - 72 h)")),
@@ -782,7 +782,7 @@ fn media<'a>(client: &'a Client, app: &'a App) -> Element<'a, Message> {
         }
     }
 
-    let with = move |headers| Message::Client(Client { headers, ..client.clone() });
+    let with = move |headers| Message::Client(Client { headers, ..client.clone() }.into());
     let mut headers = column![].spacing(10);
     if client.headers.is_empty() {
         headers = headers.push(text(t("No read authorization rules configured.", "Nie skonfigurowano reguł autoryzacji odczytu.")).size(12).font(ITALIC).color(colors().faint));
